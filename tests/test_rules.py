@@ -1,9 +1,6 @@
-import base64
-
 import pytest
 
-from gwb.security import rules
-from gwb.security.rules import Rule, check, git_env_rule, redirect_rule
+from gwb.security.rules import check, git_env_rule, redirect_rule
 
 
 def r(shell, argv):
@@ -12,7 +9,8 @@ def r(shell, argv):
 
 
 @pytest.mark.parametrize("argv", [
-    ["rm", "-rf", "/"], ["rm", "-r", "build"], ["rm", "--recursive", "x"], ["rm", "-fr", "x"],
+    ["rm", "-rf", "/"], ["rm", "-r", "build"], ["rm", "-R", "x"], ["rm", "-Rf", "/"],
+    ["rm", "--recursive", "x"], ["rm", "-fr", "x"],
 ])
 def test_posix_rm_recursive_blocked(argv):
     assert r("git-bash", argv) == "delete"
@@ -88,6 +86,10 @@ def test_git_dash_c(argv):
 
 def test_git_dash_c_safe_key_allowed():
     assert check("git-bash", ["git", "-c", "user.name=x", "commit"]) is None
+
+
+def test_git_config_env_single_token():
+    assert r("git-bash", ["git", "--config-env=core.pager=NOPE", "commit"]) == "git"
 
 
 @pytest.mark.parametrize("argv", [
@@ -167,6 +169,7 @@ def test_powershell_categories():
     assert r("powershell", ["iex", "x"]) == "dynamic"
     assert r("powershell", ["Clear-RecycleBin", "-Force"]) == "dynamic"
     assert r("powershell", ["Start-Process", "cmd"]) == "dynamic"
+    assert r("powershell", ["shutdown", "/s", "/t", "0"]) == "power"
 
 
 @pytest.mark.parametrize("argv,cat", [

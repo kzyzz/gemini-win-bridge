@@ -150,6 +150,7 @@ def test_redirects_collected():
 def test_fd_redirect_is_not_argv():
     cmds = P("cmd 2>&1 | cat")
     assert cmds[0][1] == ["cmd"]
+    assert cmds[0][2] == "runs an interactive cmd shell"
     for _shell, argv, _s in cmds:
         assert "2" not in argv and "&1" not in argv
 

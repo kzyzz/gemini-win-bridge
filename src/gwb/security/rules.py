@@ -39,9 +39,10 @@ def base_name(name: str) -> str:
 
 def short_flag(argv: list[str], short: str, long: str) -> bool:
     """True when -short (bundled like -rf counts) or --long is present before a bare --."""
-    for a in argv:
-        if a == "--":
+    for raw in argv:
+        if raw == "--":
             return False
+        a = raw.lower()
         if a == long or a.startswith(long + "="):
             return True
         if a.startswith("-") and not a.startswith("--") and short in a[1:]:
@@ -116,7 +117,12 @@ def _posix(name: str, argv: list[str]) -> Rule | None:
 def _git(argv: list[str]) -> Rule | None:
     i = 1
     while i < len(argv) and argv[i].startswith("-"):
-        if argv[i] in ("-c", "--config-env") and i + 1 < len(argv):
+        if argv[i].startswith("--config-env="):
+            hit = git_key_rule(argv[i].split("=", 1)[1].split("=", 1)[0])
+            if hit:
+                return hit
+            i += 1
+        elif argv[i] in ("-c", "--config-env") and i + 1 < len(argv):
             hit = git_key_rule(argv[i + 1].split("=", 1)[0])
             if hit:
                 return hit
@@ -184,6 +190,8 @@ def _powershell(name: str, argv: list[str]) -> Rule | None:
         return Rule("dynamic", f"{name} runs commands that cannot be inspected")
     if name in PS_REMOVE and ps_param(argv, "recurse"):
         return Rule("delete", "Remove-Item deletes directories recursively")
+    if name == "shutdown":
+        return _cmd(name, argv)
     return None
 
 

@@ -157,6 +157,8 @@ def _one(cmd: Cmd, ctx) -> list[Cmd]:
             return _powershell(words, cmd, ctx)
         elif head == "cmd" and any(w.text.lower() in ("/c", "/k") for w in words[1:]):
             return _cmd(words, cmd, ctx)
+        elif head == "cmd":
+            return out(words, "runs an interactive cmd shell")
         elif head == "call" and cmd.shell == "cmd":
             words.pop(0)
             if words and head_name(words[0]) in ("cmd", "powershell", "pwsh", "bash", "sh"):
