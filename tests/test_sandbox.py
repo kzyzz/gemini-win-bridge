@@ -135,6 +135,12 @@ class TestRejected:
         # reject these — proving the check fires, not the undefined-name rule
         'x = 1\nreturn "{0.__class__}".format(x)',
         'x = {}\nreturn "{0}".format_map(x)',
+        # value position (map arg / sorted key): the Call-based rule never sees
+        # these attribute loads; with x assigned, only the _attr ban rejects them
+        'list(map("{0.__class__}".format, [x]))',
+        'sorted([x], key="{0.__class__}".format)',
+        'x = 1\nlist(map("{0.__class__}".format, [x]))',
+        'x = {}\nsorted([x], key="{0.__class__}".format)',
     ])
     def test_format_string_channel_and_injected_rebinding(self, code):
         bad(code)

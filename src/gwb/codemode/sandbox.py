@@ -81,6 +81,8 @@ class Validator:
     def _attr(self, node: ast.Attribute) -> None:
         if node.attr.startswith("_"):
             raise SnippetRejected("private names are not available")
+        if node.attr in ("format", "format_map"):
+            raise SnippetRejected("str.format/format_map are not available; use f-strings")
         if isinstance(node.value, ast.Name):
             if node.value.id == "json" and node.attr in JSON_ATTRS:
                 return
