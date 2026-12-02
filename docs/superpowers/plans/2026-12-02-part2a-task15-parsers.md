@@ -15,7 +15,7 @@ class Ctx:
     depth = 0
     def __init__(self, depth=0, max_depth=4): ...
     def parse(self, shell, text):
-        if self.depth >= 4: raise TooDeep("nesting too deep")
+        if self.depth + 1 >= 4: raise TooDeep("nesting too deep")
         self.calls.append((shell, text))
         return [Cmd(shell, [Tok("word", "INNER:" + text)], {}, [])]
 ```

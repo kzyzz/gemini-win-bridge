@@ -39,7 +39,7 @@ class ParseContext:
         self.depth = depth
 
     def parse(self, shell: str, text: str) -> list[Cmd]:
-        if self.depth >= PARSE_MAX_DEPTH:
+        if self.depth + 1 >= PARSE_MAX_DEPTH:
             raise TooDeep("command nesting exceeds 4 levels")
         return _PARSERS[shell].parse(text, ParseContext(self.depth + 1))
 
