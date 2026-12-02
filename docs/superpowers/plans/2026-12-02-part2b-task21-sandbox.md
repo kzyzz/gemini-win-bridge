@@ -63,8 +63,11 @@ class Validator:
         for node in ast.walk(tree):
             if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
                 self.assigned.add(node.id)
-        for node in ast.walk(tree):
-            self._check(node)
+            if isinstance(node, ast.ExceptHandler) and node.name:
+                self.assigned.add(node.name)
+        for stmt in tree.body[0].body:
+            for node in ast.walk(stmt):
+                self._check(node)
 
     def _check(self, node) -> None:
         if isinstance(node, _REJECTED):
