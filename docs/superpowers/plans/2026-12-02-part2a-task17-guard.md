@@ -147,7 +147,7 @@ class Approvals:
 - [ ] xargs：`find . | xargs unlink`、`cat list | xargs -n1 sh`、`xargs -0 rm -r` → delete
 - [ ] 透传：`powershell -Command "Remove-Item -Recurse x"`、`powershell -NoProfile -EncodedCommand <b64 of rm -r x>`、`cmd /c "rd /s /q x"` → delete
 - [ ] 透传注入：`powershell -EncodedCommand "@@@"`、`powershell -File x.ps1`、`cmd /c if exist x del /s y` → 不放行（类别 dynamic）
-- [ ] 裸设备重定向：`cat f > \\.\physicaldrive0`、`sudo tee x > /dev/nvme0n1` → disk
+- [ ] 裸设备重定向：`cat f > \\.\\physicaldrive0`、`sudo tee x > /dev/nvme0n1` → disk；`cat f > //?/C:`、`cat f > '\\\\? \\C:'`（单引号）→ disk；`copy x \\\\? \\C:'`（cmd）→ disk
 - [ ] 变量命令名：`$CMD x`、`${CMD} -rf x` → dynamic
 - [ ] 深度：`bash -c 'bash -c "bash -c \"bash -c rm -rf x\""'` → parse
 - [ ] 脚本文件：`./deploy.sh`、`bash deploy.sh` → dynamic
