@@ -50,7 +50,11 @@ gwb/
 │  └─ schema.py           # Gemini 兼容清洗
 ├─ tools/                 # 11 个工具 + server_info，全部走 dispatcher
 │  ├─ dispatcher.py
-│  ├─ files.py  search.py  commands.py  codemode.py  info.py
+│  ├─ file_tools.py       # read_file / write_file / edit_file / list_dir
+│  ├─ search_tools.py     # grep_search / find_by_name
+│  ├─ command_tools.py    # run_command / manage_task
+│  ├─ codemode_tools.py   # execute / poll_execution / cancel_execution
+│  └─ info_tools.py       # server_info
 ├─ files/
 │  ├─ paths.py            # 绝对路径判定、\\?\ 前缀、realpath、大小写不敏感比较
 │  ├─ read.py  write.py  edit.py  search.py
@@ -84,22 +88,67 @@ gwb/
 
 ## 5. 关键设计决策
 
+### 5.0 限制值总表（实现与测试以此为准，不得放宽）
+
+| 范围 | 限制 | 值 |
+|---|---|---|
+| read_file | 单次返回 | ≤800 行且 ≤46080 字节 |
+| read_file | 单文件上限 | 100 MB |
+| read_file | 二进制判定 | 前 8192 字节含 NUL |
+| read_file | 内联图片 | PNG/JPEG/GIF/WebP，≤5 MB，校验 magic number |
+| list_dir | 条目 | 500 |
+| grep_search | 命中 / 单文件 / 行内容 | 100 / 10 MB / 240 字符 |
+| find_by_name | 命中 | 100 |
+| run_command | `WaitMsBeforeAsync` | 500–10000 ms（越界则夹到边界） |
+| run_command / manage_task status | 挂起等待 | `holdMs`，默认 45000，范围 500–55000 |
+| run_command | 输出上限 | 10240 字节，超出截断并标注 |
+| 任务 | 每会话保留已完成 | 20 |
+| 活动日志 | 条数 | 200 |
+| 审计 | 条数 / 参数截断 / 输出截断 | 200 / 500 / 1500 字符 |
+| Code Mode | 单片段工具调用 | 64 |
+| Code Mode | 同时运行 | 6 |
+| Code Mode | 单次执行最长 | 120 秒 |
+| Code Mode | 保留已完成 | 32 |
+| Code Mode | 执行日志 | 200 条，每条 2000 字符 |
+| Code Mode | 流式输出上限 | 10 MB |
+| 审批 | 有效期 / 同时待审批 | 5 分钟 / 64 |
+| 会话 | 闲置清理 | 2 小时 |
+| 命令解析 | 递归深度 / 花括号展开 | 4 层 / 64 |
+| 配置 | 端口 | 1–65535，默认 7676；占用时向上最多试 10 个 |
+
 ### 5.1 Code Mode 的工具回调（方案 A）
 
 子进程与主服务之间走 stdin/stdout 的 JSON 行协议：子进程内 `tools.<name>(args)` 向主服务发请求，主服务在**同一 dispatcher** 中以发起会话的身份执行，因此认领、白名单、黑名单、审计全部复用。子进程环境只有 `PATH` 与 `PYTHONIOENCODING=utf-8`。
+
+**通道纪律**：子进程的 stdout 只走协议，由 worker 直接写原始 fd 1；片段代码看不到这个 fd。worker 启动时把 `sys.stdout` 替换为一个只写 stderr 的文本流，`print` 重绑定为该流上的打印；traceback 与子进程自身诊断同样写 stderr。主服务把 stderr 按行读入执行日志（200 条 × 2000 字符，总量 10 MB 上限），作为结果的一部分返回。
 
 否决方案 B（子进程作为 MCP 客户端连回本服务）：stdio 模式不可用、需绕 OAuth、会话归属混乱。
 
 ### 5.2 Code Mode 防护（两层）
 
-- **AST 放行规则**（写入测试）：允许 `await tools.<工具名>({字面量})`、`return`、`if/for/while/try`、推导式、普通赋值与表达式；禁止 `import`、任何以 `__` 开头的名字或属性、下划线开头的属性访问、`open/eval/exec/compile/__import__/globals/locals/getattr/setattr/vars/input/breakpoint/help` 等名字、对非 `tools` 对象的属性访问中不在白名单内的方法（白名单为 str/list/dict/set/tuple/int/float/bytes 的公开方法及 `json` 模块的 `loads/dumps`）。违反即拒绝，不启动子进程。
-- **裁剪 builtins**：子进程执行时注入受限 `__builtins__`（无 `open`、`__import__`、`file` 等），第二层兜底。
+- **片段命名空间**（由 worker 预注入，片段里没有 `import`，拿不到其他名字）：`tools`（工具代理）、`json`（标准库 `json` 模块，仅片段命名空间可见）、`print`（写日志通道，见 5.1）、裁剪后的 `__builtins__`。
+- **AST 放行规则**（写入测试）：允许 `await tools.<工具名>({字面量})`、对 `tools`/`json`/字面量的调用、`return`、`if/for/while/try`、推导式、普通赋值与表达式；禁止 `import`、任何以 `__` 开头的名字或属性、下划线开头的属性访问、`open/eval/exec/compile/__import__/globals/locals/getattr/setattr/vars/input/breakpoint/help` 等名字、对 `json` 的属性访问仅限 `loads`/`dumps`、对 `tools` 的属性访问仅限已注册的工具名、对其他对象的属性访问仅限 str/list/dict/set/tuple/int/float/bytes 的公开方法。违反即拒绝，不启动子进程。
+- **裁剪 builtins**：子进程执行时注入受限 `__builtins__`（无 `open`、`__import__`、`input`、`breakpoint` 等，`print` 已重绑），第二层兜底。
 
-### 5.3 进程创建与终止（W-01/W-02/W-03）
+### 5.3 进程创建、等待与终止（W-01/W-02/W-03）
 
-- 普通命令：`[shell, "-c", cmd]`，`creationflags=CREATE_NEW_PROCESS_GROUP`（允许向组发 CTRL_BREAK 优雅终止）。
-- 守护进程：`CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS`（无控制台、独立于父进程会话，父进程退出时不被连带关闭）。
-- 终止顺序：向进程组发 CTRL_BREAK → 等待 3 秒 → `taskkill /PID <pid> /T /F`（整棵树）→ 仍存活则对进程自身 `kill()` 作最后兜底。选 `taskkill` 而非 Job Objects：零依赖、PyInstaller 下无 ctypes 结构体风险。
+**创建**
+- 普通命令：`[shell, "-c", cmd]`，`creationflags=CREATE_NEW_PROCESS_GROUP`（与父进程共享控制台，可向进程组发 CTRL_BREAK 优雅终止）。
+- 守护进程（`IsDaemon=true`）：`CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS`（无控制台、独立于父进程会话，父进程退出时不被连带关闭）。
+
+**等待时序（run_command）**
+1. `WaitMsBeforeAsync` 夹到 500–10000。
+2. 启动进程，合并捕获 stdout/stderr。
+3. `IsDaemon=true`：不等待，立即返回 task id。
+4. 否则等待至 `WaitMsBeforeAsync`；已结束 → 返回完整输出（截断至 10240 字节）；未结束 → 后台化并返回 task id，提示用 `manage_task` 跟进。
+5. `manage_task status`：若任务未结束再等待至 `holdMs`，结束则返回输出，否则仍返回运行中。
+
+**终止顺序**
+1. 仅当进程带控制台（非守护进程且 `serve` 自身有控制台）时尝试向进程组发 CTRL_BREAK；发送失败或已 detached 时不抛错、**不等待**，直接进入下一步。
+2. 发送成功则等待 3 秒；仍存活进入下一步。
+3. `taskkill /PID <pid> /T /F`（整棵树）。选 `taskkill` 而非 Job Objects：零依赖、PyInstaller 下无 ctypes 结构体风险。
+4. 仍存活则对进程自身 `kill()` 作最后兜底。
+5. 终止后记录退出状态为「已终止」而非正常退出码。
 
 ### 5.4 路径（W-04/W-08/W-13）
 
@@ -120,7 +169,8 @@ gwb/
 - `guard.py` 按配置的 shell 选择主解析器：`git-bash` → POSIX；`powershell` → PowerShell；`cmd` → cmd。
 - POSIX 解析器：自写词法器（单引号、双引号、ANSI-C 引号 `$'...'` 含 `\x` 与八进制）→ 递归分析：分隔符与管道拆分、`$()`/反引号递归、`$VAR`/`${VAR}` 仅展开 HOME/PWD/OLDPWD 并递归检查、花括号展开上限 64、剥离包装器（`sh -c`、`bash -c`、`env`、`sudo`、`time`、`nohup`、`command`、`exec`、`powershell -Command/-EncodedCommand/-File`、`cmd /c`）；深度上限 4，超限按可疑处理。
 - `-EncodedCommand` base64 解码失败直接拒绝。
-- 规则表 `rules.py`：每条规则 = 命令名匹配 + 参数模式 → 类别 + 原因文案。类别：删除销毁、磁盘分区、电源、git 危险操作（含环境变量与配置键注入）、`find -exec` 族、`xargs`；cmd 补充 `del /s /q`、`rmdir /s /q`、`format`、`shutdown /s`、`reg delete`；PowerShell 补充 `Remove-Item -Recurse -Force`、`Format-Volume`、`Stop-Computer`、`Restart-Computer`、`Invoke-Expression`、`Clear-RecycleBin`、`diskpart`。
+- **内层命令按目标 shell 再解析**：POSIX 解析器剥离出 `powershell -Command "<inner>"` 后，`<inner>` 交给 PowerShell 解析器做完整解析（分隔符、变量、转义按 PowerShell 规则）再走规则表；`cmd /c <inner>` 交给 cmd 解析器。不做仅名字匹配的字符串搜索。内层解析深度计入 4 层上限。
+- 规则表 `rules.py`：每条规则 = 命令名匹配 + 参数模式 → 类别 + 原因文案。类别：删除销毁、磁盘分区、电源、git 危险操作（含环境变量与配置键注入）、`find -exec` 族、`xargs`；cmd 补充 `del /s /q`、`rmdir|rd /s /q`、`format`、`shutdown /s`、`reg delete`；PowerShell 补充 `Remove-Item` **及其全部内置别名 `ri`/`rm`/`rmdir`/`rd`/`del`/`erase`** 带 `-Recurse`/`-Force`、`Format-Volume`、`Stop-Computer`、`Restart-Computer`、`Invoke-Expression`/`iex`、`Clear-RecycleBin`、`diskpart`。PowerShell 命令名与参数名匹配大小写不敏感，参数允许缩写（如 `-Rec`、`-Fo`）视同全称。
 - 审批：拒绝 → 生成审批（随机 id、会话、完整命令、原因、创建时间、5 分钟有效、最多 64 条）→ owner 在 `/web` 批准 → 同一命令 + `Confirm=true` 重试 → 一次性消费；拒绝即删除。校验「同一命令」用精确字符串相等。
 
 ### 5.7 会话与认领
@@ -154,8 +204,11 @@ gwb/
 | public | 0.0.0.0 | `publicBaseUrl`（必填、https） |
 
 - 缺失二进制：报错 + winget 安装命令，不自动安装。
-- 端口占用：从 `listenPort` 起向上尝试最多 10 个端口，选中后打印并写审计。
-- 隧道子进程随服务退出一并终止。
+- 端口占用：从 `listenPort` 起向上最多尝试 10 个端口；10 个全占满则报错退出，列出尝试过的端口范围并提示用 `gwb config set listenPort=<n>` 更换。选中非默认端口时打印提示，不回写 `config.json`。
+- **隧道生命周期**（两种模式不同）：
+  - cloudflare：`cloudflared` 是本服务的子进程，随服务退出（含 `stop`）一并终止。
+  - tailscale：`tailscale funnel --bg --yes <port>` 由 `tailscaled` 托管，本服务退出后 funnel 仍在，会留下指向死端口的公网入口。因此：`serve` 正常退出（Ctrl+C、`stop`）时执行 `tailscale funnel off`；`stop` 命令在终止服务进程后自行再执行一次 `tailscale funnel off` 兜底（因为 Windows 下强杀进程不会执行清理逻辑）。进程崩溃或被任务管理器直接结束的，funnel 会残留，下次 `serve` 启动时若检测到 funnel 仍在则复用同一端口或先 off 再按当前端口重新开启。
+- 公网地址在隧道就绪后才确定（cloudflare 每次不同），因此 `serve` 的启动顺序为：选定端口 → 启动隧道并取得公网地址 → 组装应用（OAuth `issuer_url`/`resource_server_url`/allowed_hosts 以该地址填入）→ 监听。隧道在上游尚未监听的几百毫秒内返回 502，客户端重试即可。
 - allowed_hosts：localhost、127.0.0.1、::1 与公网主机名；allowed_origins：本机 http 源、`https://gemini.google.com`、公网源。
 
 ### 5.11 CLI、TUI、单实例
@@ -167,7 +220,7 @@ gwb/
 
 ### 5.12 schema 清洗
 
-对每个工具的 `inputSchema` 递归处理：删除 `title`、`format`、`examples`、`$schema`、`additionalProperties`；`$ref`/`$defs` 内联；`anyOf`/`oneOf` 仅含一个非 null 分支时取该分支，含 null 时删除 null 分支并把字段标为非必填；保留 `type`、`description`、`enum`、`default`、`items`、`properties`、`required`。
+对每个工具的 `inputSchema` 递归处理：删除 `title`、`format`、`examples`、`$schema`、`additionalProperties`；`$ref`/`$defs` 内联；`anyOf`/`oneOf` 含 null 分支时删除 null 并把该字段从 `required` 移除，之后恰剩一个分支则取该分支内联；**剩余分支仍多于一个时保留 `anyOf`**，不猜测压缩成某一类型。当前所有工具的参数类型都是单分支（`ArtifactMetadata` 为 object|null），测试对 11 个工具逐一断言清洗后不含 `anyOf`/`oneOf`/`$ref`，若日后新增多分支字段该测试会失败并强制重新决定。
 
 ## 6. 测试策略
 
@@ -175,7 +228,9 @@ gwb/
 - 第 4 章 W-01～W-14 每项至少一个测试文件覆盖其验收方法。
 - 安全拦截：表驱动用例，每类危险命令 3 种变形（直写、管道拼接、变量展开），另含合法命令白名单（`npm test`、`git status`、`python -m pytest`）。
 - 文件层：CRLF、BOM、中文、GBK 四类文件编辑后逐字节比对。
-- Code Mode：AST 放行/拒绝用例、`print(6*7)` 行号冒烟、64 次调用上限、取消不崩溃。
+- Code Mode：AST 放行/拒绝用例、`print(6*7)` 行号冒烟（断言 `42` 出现在执行日志且结果字段可解析）、64 次调用上限、取消不崩溃、协议通道不受片段 `print`/traceback 干扰。
+- 进程终止：守护进程（detached，无控制台）kill 后父子进程全部消失，验证 CTRL_BREAK 不适用时直接走 `taskkill`。
+- PowerShell 别名与参数缩写：`ri`、`rm -Recurse -Force`、`del -r -fo` 等变形全部被拒绝。
 - 审计页：用 Starlette `TestClient` 走登录、批准、拒绝、限流。
 - 冒烟：`--help`、stdio 握手、Code Mode。
 
@@ -195,6 +250,7 @@ gwb/
 - 同一 hostname 只能挂一个 Gemini 连接器（Google 侧约束）。
 - trycloudflare 地址每次重启变化。
 - 端口自动切换后不会回写 `config.json`，仅打印提示。
+- tailscale 模式下进程崩溃或被任务管理器直接结束时，funnel 会残留到下次 `serve` 或手动 `tailscale funnel off`。
 
 ## 9. 交付物
 
