@@ -138,6 +138,12 @@ def test_redirect_rule():
     assert redirect_rule(["out.txt"]) is None
 
 
+def test_word_level_raw_device():
+    assert r("git-bash", ["echo", "x", "/dev/sda"]) == "disk"
+    assert r("powershell", ["\\\\.\\physicaldrive0"]) == "disk"
+    assert r("cmd", ["\\\\.\\C:"]) == "disk"
+
+
 def test_git_env_rule():
     assert git_env_rule({"GIT_EDITOR": "x"}).category == "git"
     assert git_env_rule({"GIT_CONFIG_KEY_0": "core.pager"}).category == "git"

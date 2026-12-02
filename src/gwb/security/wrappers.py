@@ -112,7 +112,7 @@ def _cmd(words: list[Tok], cmd: Cmd, ctx) -> list[Cmd]:
 
 def expand(cmd: Cmd, ctx) -> list[Cmd]:
     variants = brace_variants(cmd.argv) if cmd.shell == "git-bash" else [cmd.argv]
-    return [e for argv in variants for e in _one(Cmd(cmd.shell, argv, dict(cmd.assigns), list(cmd.redirects)), ctx)]
+    return [e for argv in variants for e in _one(Cmd(cmd.shell, argv, dict(cmd.assigns), list(cmd.redirects), cmd.suspicious), ctx)]
 
 
 def _one(cmd: Cmd, ctx) -> list[Cmd]:
@@ -120,7 +120,7 @@ def _one(cmd: Cmd, ctx) -> list[Cmd]:
     assigns = dict(cmd.assigns)
 
     def out(w: list[Tok], why: str | None = None) -> list[Cmd]:
-        return [Cmd(cmd.shell, w, assigns, list(cmd.redirects), why)]
+        return [Cmd(cmd.shell, w, assigns, list(cmd.redirects), why if why is not None else cmd.suspicious)]
 
     while words:
         head = head_name(words[0])
