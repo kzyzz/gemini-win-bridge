@@ -1,0 +1,228 @@
+r"""Tests for gwb.files.read: numbering, windows, limits, binary and images."""
+
+from __future__ import annotations
+
+import base64
+
+import pytest
+
+from gwb.constants import (
+    BINARY_SNIFF_BYTES,
+    IMAGE_MAX_BYTES,
+    READ_MAX_BYTES,
+    READ_MAX_LINES,
+)
+from gwb.files.paths import PathError
+from gwb.files.read import read_file, sniff_image
+
+#: 32-byte blob with a valid PNG signature (contains NUL bytes, as any
+#: real PNG does, so the binary branch is taken).
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + b"\x00" * 16
+
+#: Small JPEG-flavoured blob: magic FF D8 FF plus NULs.
+JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01" + b"\x00" * 6
+
+
+def test_sniff_image_known_formats():
+    assert sniff_image(b"\x89PNG\r\n\x1a\nrest") == "image/png"
+    assert sniff_image(b"\xff\xd8\xff\xe0junk") == "image/jpeg"
+    assert sniff_image(b"GIF87adata") == "image/gif"
+    assert sniff_image(b"GIF89adata") == "image/gif"
+    assert sniff_image(b"RIFF\x00\x00\x00\x00WEBPVP8L") == "image/webp"
+
+
+def test_sniff_image_rejects_non_images():
+    assert sniff_image(b"plain text file") is None
+    assert sniff_image(b"") is None
+    assert sniff_image(b"\x89PNG") is None  # truncated magic
+    assert sniff_image(b"RIFF\x00\x00\x00\x00WAVEfmt ") is None  # RIFF, not WebP
+
+
+def test_basic_text_numbering(tmp_path):
+    f = tmp_path / "a.txt"
+    f.write_bytes(b"one\ntwo\nthree\n")
+    assert read_file(str(f)) == [{"type": "text", "text": "1\tone\n2\ttwo\n3\tthree"}]
+
+
+def test_line_window(tmp_path):
+    f = tmp_path / "w.txt"
+    f.write_bytes(b"alpha\nbeta\ngamma\n")
+    assert read_file(str(f), 2, 2, 0) == [{"type": "text", "text": "2\tbeta"}]
+
+
+def test_byte_offset_continues_numbering(tmp_path):
+    f = tmp_path / "w.txt"
+    f.write_bytes(b"alpha\nbeta\ngamma\n")
+    blocks = read_file(str(f), None, None, 6)  # past "alpha\n"
+    assert blocks[0]["text"].startswith("2\tbeta")
+    assert blocks[0]["text"] == "2\tbeta\n3\tgamma"
+
+
+@pytest.mark.parametrize("args", [(0, 2, 0), (3, 2, 0), (None, None, -1), (None, 0, 0)])
+def test_invalid_arguments_raise(tmp_path, args):
+    f = tmp_path / "a.txt"
+    f.write_bytes(b"x\n")
+    with pytest.raises(PathError):
+        read_file(str(f), *args)
+
+
+def test_line_limit_truncation(tmp_path):
+    f = tmp_path / "big.txt"
+    f.write_bytes(b"".join(b"line%d\n" % i for i in range(1, 1001)))
+    blocks = read_file(str(f))
+    assert len(blocks) == 2
+    first, second = blocks
+    assert first["type"] == "text"
+    assert first["text"].count("\n") == READ_MAX_LINES - 1
+    assert first["text"].startswith("1\tline1\n2\tline2")
+    assert first["text"].endswith(f"{READ_MAX_LINES}\tline{READ_MAX_LINES}")
+    consumed = sum(len(b"line%d\n" % i) for i in range(1, READ_MAX_LINES + 1))
+    assert second["text"] == (
+        f"[truncated; continue with StartLine={READ_MAX_LINES + 1} "
+        f"or ByteOffset={consumed}]"
+    )
+
+
+def test_exact_line_limit_not_truncated(tmp_path):
+    f = tmp_path / "exact.txt"
+    f.write_bytes(b"".join(b"L%d\n" % i for i in range(1, READ_MAX_LINES + 1)))
+    blocks = read_file(str(f))
+    assert len(blocks) == 1
+    assert blocks[0]["text"].count("\n") == READ_MAX_LINES - 1
+
+
+def test_start_line_window_with_limit(tmp_path):
+    f = tmp_path / "n.txt"
+    f.write_bytes(b"".join(b"L%d\n" % i for i in range(1, 1001)))
+    # lines 799..1000 = 202 returned lines: EOF before any limit
+    blocks = read_file(str(f), 799, None, 0)
+    assert len(blocks) == 1
+    lines = blocks[0]["text"].split("\n")
+    assert lines[0] == "799\tL799"
+    assert lines[-1] == "1000\tL1000"
+    assert len(lines) == 202
+
+
+def test_binary_file_reports_size(tmp_path):
+    f = tmp_path / "b.bin"
+    f.write_bytes(b"\x00\x01\x02" * 10)
+    assert read_file(str(f)) == [{"type": "text", "text": "[binary file, 30 bytes]"}]
+
+
+def test_png_inlined_as_image(tmp_path):
+    f = tmp_path / "img.png"
+    f.write_bytes(PNG)
+    blocks = read_file(str(f))
+    assert blocks[0] == {
+        "type": "image",
+        "data": base64.b64encode(PNG).decode("ascii"),
+        "mimeType": "image/png",
+    }
+    assert blocks[1] == {"type": "text", "text": "[image image/png, 32 bytes]"}
+
+
+def test_jpeg_inlined_as_image(tmp_path):
+    f = tmp_path / "img.jpg"
+    f.write_bytes(JPEG)
+    blocks = read_file(str(f))
+    assert blocks[0]["type"] == "image"
+    assert blocks[0]["mimeType"] == "image/jpeg"
+    assert blocks[0]["data"] == base64.b64encode(JPEG).decode("ascii")
+
+
+def test_text_content_with_png_extension_reads_as_text(tmp_path):
+    # Magic validation: the .png extension alone must not turn a NUL-free
+    # file into an image, and no "[image" block may appear.
+    f = tmp_path / "fake.png"
+    f.write_bytes(b"just text, not binary data\n")
+    assert read_file(str(f)) == [{"type": "text", "text": "1\tjust text, not binary data"}]
+
+
+def test_directory_rejected(tmp_path):
+    with pytest.raises(PathError, match="directory"):
+        read_file(str(tmp_path))
+
+
+def test_missing_file_wrapped(tmp_path):
+    with pytest.raises(PathError, match="cannot read"):
+        read_file(str(tmp_path / "nope.txt"))
+
+
+def test_oversize_file_rejected_before_reading(tmp_path, monkeypatch):
+    monkeypatch.setattr("gwb.files.read.READ_FILE_MAX_BYTES", 16)
+    f = tmp_path / "big.txt"
+    f.write_bytes(b"this is more than sixteen bytes\n")
+    with pytest.raises(PathError, match="read limit"):
+        read_file(str(f))
+
+
+def test_byte_limit_truncation(tmp_path):
+    f = tmp_path / "wide.txt"
+    f.write_bytes((b"x" * 300 + b"\n") * 200)
+    blocks = read_file(str(f))
+    assert len(blocks) == 2
+    assert len(blocks[0]["text"].encode("utf-8")) <= READ_MAX_BYTES
+    # 151 lines of 301 bytes fit the returned-text budget; the 152nd does not.
+    assert blocks[1]["text"] == (
+        "[truncated; continue with StartLine=152 or ByteOffset=45451]"
+    )
+    resumed = read_file(str(f), None, None, 45451)
+    assert resumed[0]["text"].startswith("152\t" + "x" * 300)
+
+
+def test_oversize_image_not_inlined(tmp_path):
+    f = tmp_path / "big.png"
+    blob = b"\x89PNG\r\n\x1a\n" + b"\x00" + b"x" * IMAGE_MAX_BYTES
+    f.write_bytes(blob)
+    assert read_file(str(f)) == [
+        {"type": "text", "text": f"[binary file, {len(blob)} bytes]"}
+    ]
+
+
+def test_image_at_size_limit_inlined(tmp_path):
+    f = tmp_path / "edge.png"
+    blob = b"\x89PNG\r\n\x1a\n\x00" + b"x" * (IMAGE_MAX_BYTES - 9)
+    assert len(blob) == IMAGE_MAX_BYTES
+    f.write_bytes(blob)
+    blocks = read_file(str(f))
+    assert blocks[0]["type"] == "image"
+    assert blocks[0]["data"] == base64.b64encode(blob).decode("ascii")
+    assert blocks[1]["text"] == f"[image image/png, {IMAGE_MAX_BYTES} bytes]"
+
+
+def test_bom_stripped(tmp_path):
+    f = tmp_path / "bom.txt"
+    f.write_bytes(b"\xef\xbb\xbfhello\nworld\n")
+    assert read_file(str(f)) == [{"type": "text", "text": "1\thello\n2\tworld"}]
+
+
+def test_crlf_line_endings(tmp_path):
+    f = tmp_path / "crlf.txt"
+    f.write_bytes(b"a\r\nb\r\n")
+    assert read_file(str(f)) == [{"type": "text", "text": "1\ta\n2\tb"}]
+
+
+def test_last_line_without_newline(tmp_path):
+    f = tmp_path / "tail.txt"
+    f.write_bytes(b"a\nb")
+    assert read_file(str(f)) == [{"type": "text", "text": "1\ta\n2\tb"}]
+
+
+def test_empty_file(tmp_path):
+    f = tmp_path / "e.txt"
+    f.write_bytes(b"")
+    assert read_file(str(f)) == [{"type": "text", "text": ""}]
+
+
+def test_start_line_beyond_eof(tmp_path):
+    f = tmp_path / "s.txt"
+    f.write_bytes(b"a\nb\n")
+    assert read_file(str(f), 5, None, 0) == [{"type": "text", "text": ""}]
+
+
+def test_nul_beyond_sniff_window_is_text(tmp_path):
+    f = tmp_path / "late.txt"
+    f.write_bytes(b"start\n" + b"a" * (BINARY_SNIFF_BYTES + 100) + b"\x00end\n")
+    blocks = read_file(str(f))
+    assert blocks[0]["type"] == "text"
+    assert blocks[0]["text"].startswith("1\tstart\n2\t")
