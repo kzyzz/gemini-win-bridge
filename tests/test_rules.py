@@ -41,6 +41,10 @@ def test_posix_forfiles_dynamic():
     assert r("git-bash", ["forfiles", "/c", "cmd /c del /s x"]) == "dynamic"
 
 
+def test_powershell_forfiles_dynamic():
+    assert r("powershell", ["forfiles", "/c", "cmd /c del /s x"]) == "dynamic"
+
+
 @pytest.mark.parametrize("argv", [
     ["git", "reset", "--hard", "HEAD~1"], ["git", "-C", "repo", "reset", "--hard"],
 ])
