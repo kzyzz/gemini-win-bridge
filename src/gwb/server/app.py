@@ -1,0 +1,525 @@
+"""MCP application assembly: tool table, instructions and server wiring.
+
+Everything transport-independent lives here: the Gemini-compatible tool
+definitions (``TOOLS``), the localized instruction templates
+(``INSTRUCTIONS``) and the adapters that connect the SDK's low-level
+:class:`~mcp.server.lowlevel.server.Server` to the dispatcher.  The HTTP
+and stdio transports (Task 24) both start from :func:`build_server`, so
+the two entrances behave identically.
+
+The low-level ``Server`` is used deliberately (SDK 2.3 signature:
+``Server(name, *, version=..., instructions=..., on_list_tools=...,
+on_call_tool=...)``, result fields ``is_error``/``input_schema`` in
+snake_case).  The high-level ``MCPServer``/``add_tool`` would wrap flat
+arguments in ``{"args": {...}}``, which does not match the flat Gemini
+parameter model, so it is not used.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+from typing import Any
+
+from mcp.server.lowlevel.server import Server
+from mcp.types import (
+    CallToolResult,
+    ImageContent,
+    ListToolsResult,
+    TextContent,
+    Tool,
+)
+
+from gwb import __version__
+from gwb.constants import (
+    APP_NAME,
+    FIND_MAX_HITS,
+    GREP_MAX_HITS,
+    LIST_DIR_MAX,
+    PACKAGE,
+    WAIT_MS_MAX,
+    WAIT_MS_MIN,
+)
+from gwb.context import AppContext
+from gwb.server.schema import sanitize
+from gwb.tools.dispatcher import Dispatcher, Handler, HANDLERS
+
+SERVER_NAME = APP_NAME
+
+#: Fallback when no installed distribution metadata can be found
+#: (a frozen build, for instance).
+_FALLBACK_VERSION = __version__
+
+
+def version() -> str:
+    """The server version from the installed distribution metadata.
+
+    Both spellings are tried — the import name ``gwb`` and the
+    distribution name ``gemini-win-bridge`` (what hatchling registers);
+    a build without metadata falls back to the packaged constant.
+    """
+    for dist in (PACKAGE, APP_NAME):
+        try:
+            return importlib.metadata.version(dist)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    return _FALLBACK_VERSION
+
+
+# Tool parameter names, required flags and casing follow the published
+# Gemini-compatible contract exactly (task brief §2.2): ``toolSummary``,
+# ``code``, ``yield_time_ms`` and ``execution_id`` are lower-case, every
+# other parameter is PascalCase.
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "read_file",
+        "description": (
+            "Read a file. Lines come back numbered ('<line>\\t<text>'); when a "
+            "limit cuts the output short, the tail explains how to continue "
+            "with StartLine/EndLine/ByteOffset. Small images are inlined as "
+            "image content."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Path": {
+                    "type": "string",
+                    "description": "Absolute Windows path of the file.",
+                },
+                "StartLine": {
+                    "type": "integer",
+                    "description": "First line to read (1-based).",
+                },
+                "EndLine": {
+                    "type": "integer",
+                    "description": "Last line to read (inclusive).",
+                },
+                "ByteOffset": {
+                    "type": "integer",
+                    "description": "Bytes to skip before reading (binary continuation).",
+                },
+            },
+            "required": ["Path"],
+        },
+    },
+    {
+        "name": "write_file",
+        "description": (
+            "Write a file. Overwrite and Append are mutually exclusive; an "
+            "existing file is only replaced with Overwrite=true. "
+            "ArtifactMetadata is accepted for compatibility and ignored."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Path": {
+                    "type": "string",
+                    "description": "Absolute Windows path of the file.",
+                },
+                "Content": {
+                    "type": "string",
+                    "description": "Full text to write.",
+                },
+                "Overwrite": {
+                    "type": "boolean",
+                    "description": "Replace the file when it already exists.",
+                },
+                "Append": {
+                    "type": "boolean",
+                    "description": "Add to the end instead of replacing.",
+                },
+                "ArtifactMetadata": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+            },
+            "required": ["Path", "Content"],
+        },
+    },
+    {
+        "name": "edit_file",
+        "description": (
+            "Edit a file by replacing an exact occurrence of Target with "
+            "Replacement. When Target matches more than once, give more "
+            "context or set ReplaceAll=true. ArtifactMetadata is accepted "
+            "for compatibility and ignored."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Path": {
+                    "type": "string",
+                    "description": "Absolute Windows path of the file.",
+                },
+                "Target": {
+                    "type": "string",
+                    "description": "Exact text to find.",
+                },
+                "Replacement": {
+                    "type": "string",
+                    "description": "Text to put in place of Target.",
+                },
+                "ReplaceAll": {
+                    "type": "boolean",
+                    "description": "Replace every occurrence instead of exactly one.",
+                },
+                "ArtifactMetadata": {"anyOf": [{"type": "object"}, {"type": "null"}]},
+            },
+            "required": ["Path", "Target", "Replacement"],
+        },
+    },
+    {
+        "name": "list_dir",
+        "description": (
+            "List one directory. Entry names carry a trailing '/' for "
+            f"directories; at most {LIST_DIR_MAX} entries are returned."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Path": {
+                    "type": "string",
+                    "description": "Absolute Windows path of the directory.",
+                },
+            },
+            "required": ["Path"],
+        },
+    },
+    {
+        "name": "grep_search",
+        "description": (
+            "Search file contents under a path. Hits come back as "
+            f"'file:line:text', at most {GREP_MAX_HITS} of them."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Path": {
+                    "type": "string",
+                    "description": "Absolute Windows path where the search starts.",
+                },
+                "Query": {
+                    "type": "string",
+                    "description": "Text to find (or pattern with IsRegex).",
+                },
+                "CaseInsensitive": {
+                    "type": "boolean",
+                    "description": "Ignore letter case.",
+                },
+                "IsRegex": {
+                    "type": "boolean",
+                    "description": "Treat Query as a regular expression.",
+                },
+            },
+            "required": ["Path", "Query"],
+        },
+    },
+    {
+        "name": "find_by_name",
+        "description": (
+            "Find files and directories by glob pattern under a path, "
+            f"at most {FIND_MAX_HITS} hits."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Path": {
+                    "type": "string",
+                    "description": "Absolute Windows path where the search starts.",
+                },
+                "Pattern": {
+                    "type": "string",
+                    "description": "Glob pattern such as '*.py'.",
+                },
+            },
+            "required": ["Path", "Pattern"],
+        },
+    },
+    {
+        "name": "run_command",
+        "description": (
+            "Run a shell command in the configured shell. toolSummary is one "
+            "short sentence saying what the command is for and is required. "
+            "A non-daemon command is awaited up to WaitMsBeforeAsync "
+            f"milliseconds ({WAIT_MS_MIN}-{WAIT_MS_MAX}); when it is still "
+            "running after that, follow up with manage_task. Dangerous "
+            "commands are rejected until the owner approves them and the "
+            "exact same call is retried with Confirm=true."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "CommandLine": {
+                    "type": "string",
+                    "description": "Command line to run.",
+                },
+                "toolSummary": {
+                    "type": "string",
+                    "description": "One short sentence saying what this command is for.",
+                },
+                "WaitMsBeforeAsync": {
+                    "type": "integer",
+                    "description": (
+                        "Milliseconds to wait before the task becomes asynchronous."
+                    ),
+                },
+                "IsDaemon": {
+                    "type": "boolean",
+                    "description": "Run as a daemon that is never waited for.",
+                },
+                "Confirm": {
+                    "type": "boolean",
+                    "description": (
+                        "True when retrying a dangerous command after approval."
+                    ),
+                },
+            },
+            "required": ["CommandLine", "toolSummary"],
+        },
+    },
+    {
+        "name": "manage_task",
+        "description": (
+            "Follow up on tasks started by run_command: list them, check "
+            "status, send input or kill."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Action": {
+                    "type": "string",
+                    "enum": ["list", "status", "send_input", "kill"],
+                    "description": "What to do with the task.",
+                },
+                "TaskId": {
+                    "type": "string",
+                    "description": "The task to act on (required except for list).",
+                },
+                "Input": {
+                    "type": "string",
+                    "description": "Text to send to the task's input.",
+                },
+            },
+            "required": ["Action"],
+        },
+    },
+    {
+        "name": "execute",
+        "description": (
+            "Run an async Python snippet. Call the other tools inside it "
+            "with 'await tools.<name>({...})' and hand results back with a "
+            "'return' statement."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "code": {
+                    "type": "string",
+                    "description": "Python snippet to run.",
+                },
+                "yield_time_ms": {
+                    "type": "integer",
+                    "description": (
+                        "Milliseconds to wait before the execution becomes asynchronous."
+                    ),
+                },
+            },
+            "required": ["code"],
+        },
+    },
+    {
+        "name": "poll_execution",
+        "description": (
+            "Wait for a running execution; yield_time_ms caps how long this "
+            "call waits before the current state is returned."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "execution_id": {
+                    "type": "string",
+                    "description": "Execution to wait for.",
+                },
+                "yield_time_ms": {
+                    "type": "integer",
+                    "description": "Milliseconds to wait before returning the state.",
+                },
+            },
+            "required": ["execution_id"],
+        },
+    },
+    {
+        "name": "cancel_execution",
+        "description": "Cancel a running execution.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "execution_id": {
+                    "type": "string",
+                    "description": "Execution to cancel.",
+                },
+            },
+            "required": ["execution_id"],
+        },
+    },
+    {
+        "name": "server_info",
+        "description": (
+            "Report the connection details: connect mode, local and public "
+            "MCP addresses, and the workspace roots."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+    },
+]
+
+# Instructions shown to the model at initialize time.  ``{workspace}`` is
+# the only placeholder; build_server renders it with the configured
+# workspace roots (one per line) so the model sees the real paths.
+INSTRUCTIONS: dict[str, str] = {
+    "en": (
+        "gemini-win-bridge: a Windows-native MCP tool server.\n"
+        "\n"
+        "Workspace roots (every path you read or write stays inside them):\n"
+        "{workspace}\n"
+        "\n"
+        "How to work:\n"
+        "- Explore first with list_dir, grep_search and find_by_name; read a "
+        "file with read_file before editing it.\n"
+        "- Run tests, builds and git through run_command; its toolSummary "
+        "argument is one short sentence saying what the command is for.\n"
+        "\n"
+        "Waiting rules for non-daemon commands:\n"
+        f"- run_command waits WaitMsBeforeAsync milliseconds "
+        f"({WAIT_MS_MIN}-{WAIT_MS_MAX}); when the task is still running "
+        "after the wait, follow up with manage_task (Action=status, "
+        "send_input or kill) using its taskId.\n"
+        "\n"
+        "Claim rule:\n"
+        "- A path written by one Gemini session must not be written by any "
+        "other session.\n"
+        "\n"
+        "Dangerous commands:\n"
+        "- A rejected dangerous command needs the owner's approval on the "
+        "approval page; after approval, retry the exact same call with "
+        "Confirm=true.\n"
+        "\n"
+        "Paths must be absolute Windows paths; use execute for batched "
+        "operations."
+    ),
+    "zh": (
+        "gemini-win-bridge：Windows 原生 MCP 工具服务器。\n"
+        "\n"
+        "工作区根（你的所有读写都必须位于这些路径之内）：\n"
+        "{workspace}\n"
+        "\n"
+        "工作方式：\n"
+        "- 先用 list_dir、grep_search、find_by_name 探路；编辑前先用 "
+        "read_file 读文件。\n"
+        "- 测试、构建与 git 一律通过 run_command 执行；toolSummary 参数用"
+        "一句话说明该命令的用途。\n"
+        "\n"
+        "非守护命令的等待规则：\n"
+        f"- run_command 等待 WaitMsBeforeAsync 毫秒（{WAIT_MS_MIN}-"
+        f"{WAIT_MS_MAX}）；等待结束仍在运行时，用 manage_task（Action="
+        "status、send_input 或 kill）按 taskId 跟进。\n"
+        "\n"
+        "认领规则：\n"
+        "- 一个 Gemini 会话写过的路径，其他会话不得写。\n"
+        "\n"
+        "危险命令：\n"
+        "- 被拒绝的危险命令需要 owner 在审批页批准；批准后以 "
+        "Confirm=true 重试同一调用。\n"
+        "\n"
+        "路径必须是绝对 Windows 路径；批量操作用 execute。"
+    ),
+}
+
+
+def tool_defs() -> list[Tool]:
+    """The 12 tools as SDK ``Tool`` objects, schemas sanitized for Gemini."""
+    return [
+        Tool(
+            name=tool["name"],
+            description=tool["description"],
+            input_schema=sanitize(tool["input_schema"]),
+        )
+        for tool in TOOLS
+    ]
+
+
+async def list_tools() -> ListToolsResult:
+    """The ``tools/list`` result."""
+    return ListToolsResult(tools=tool_defs())
+
+
+def instructions_for(ctx: AppContext) -> str:
+    """The INSTRUCTIONS entry for *ctx*'s language, roots rendered in.
+
+    Every configured workspace root is listed (one per line) so the
+    model sees the actual paths rather than a placeholder.
+    """
+    roots = "\n".join(f"- {root}" for root in ctx.config.workspace)
+    return INSTRUCTIONS[ctx.lang].format(workspace=roots)
+
+
+def session_id_of(request: Any) -> str | None:
+    """The ``mcp-session-id`` header of *request*, or None.
+
+    *request* is the transport request the SDK attaches to the request
+    context — a Starlette request over HTTP, ``None`` on stdio.  Header
+    lookup is case-insensitive, matching the SDK's own spelling.
+    """
+    if request is None:
+        return None
+    return request.headers.get("mcp-session-id")
+
+
+async def call_tool(
+    dispatcher: Dispatcher, name: str, args: dict, session_id: str | None
+) -> CallToolResult:
+    """Dispatch a tool call and adapt the blocks to MCP content.
+
+    Text blocks become ``TextContent``, image blocks ``ImageContent``;
+    ``is_error`` carries the dispatcher's verdict (unknown tools and
+    every handler failure included).  ``session_id`` binds the call to
+    an HTTP session so tasks, claims and audit entries land together.
+    """
+    blocks, err = await dispatcher.call(name, args, session_id)
+    content = []
+    for block in blocks:
+        if block.get("type") == "image":
+            content.append(
+                ImageContent(
+                    type="image",
+                    data=str(block.get("data", "")),
+                    mimeType=str(block.get("mimeType", "")),
+                )
+            )
+        else:
+            content.append(TextContent(type="text", text=str(block.get("text", ""))))
+    return CallToolResult(content=content, is_error=err)
+
+
+def build_server(ctx: AppContext) -> tuple[Server, Dispatcher]:
+    """Assemble the low-level MCP server and its dispatcher.
+
+    The handler table is ``HANDLERS`` (file, search, command and info
+    tools — Task 19 already merged command_tools into it) plus the Code
+    Mode handlers.  ``codemode_tools`` does not exist yet: an empty dict
+    stands in until Task 22 replaces it.
+    """
+    codemode_handlers: dict[str, Handler] = {}  # Task 22: codemode_tools.handlers()
+    dispatcher = Dispatcher(ctx, {**HANDLERS, **codemode_handlers})
+    server = Server(
+        SERVER_NAME,
+        version=version(),
+        instructions=instructions_for(ctx),
+        on_list_tools=lambda rc, params: list_tools(),
+        on_call_tool=lambda rc, params: call_tool(
+            dispatcher,
+            params.name,
+            dict(params.arguments or {}),
+            session_id_of(rc.request),
+        ),
+    )
+    return server, dispatcher

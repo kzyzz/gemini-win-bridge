@@ -5,7 +5,7 @@ description = "Windows-native MCP bridge server for Gemini CLI"
 license = { file = "LICENSE" }
 authors = [{ name = "syen" }]
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["mcp>=2.3,<3"]
 
 [project.scripts]
 gwb = "gwb.cli:main"
