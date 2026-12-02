@@ -57,9 +57,10 @@ def base_name(name: str) -> str:
 
 def short_flag(argv: list[str], short: str, long: str) -> bool:
     """True when -short (bundled like -rf counts) or --long is present before a bare --."""
-    for a in argv:
-        if a == "--":
+    for raw in argv:
+        if raw == "--":
             return False
+        a = raw.lower()
         if a == long or a.startswith(long + "="):
             return True
         if a.startswith("-") and not a.startswith("--") and short in a[1:]:
@@ -134,7 +135,12 @@ def _posix(name: str, argv: list[str]) -> Rule | None:
 def _git(argv: list[str]) -> Rule | None:
     i = 1
     while i < len(argv) and argv[i].startswith("-"):
-        if argv[i] in ("-c", "--config-env") and i + 1 < len(argv):
+        if argv[i].startswith("--config-env="):
+            hit = git_key_rule(argv[i].split("=", 1)[1].split("=", 1)[0])
+            if hit:
+                return hit
+            i += 1
+        elif argv[i] in ("-c", "--config-env") and i + 1 < len(argv):
             hit = git_key_rule(argv[i + 1].split("=", 1)[0])
             if hit:
                 return hit
@@ -202,6 +208,8 @@ def _powershell(name: str, argv: list[str]) -> Rule | None:
         return Rule("dynamic", f"{name} runs commands that cannot be inspected")
     if name in PS_REMOVE and ps_param(argv, "recurse"):
         return Rule("delete", "Remove-Item deletes directories recursively")
+    if name == "shutdown":
+        return _cmd(name, argv)
     return None
 
 
@@ -222,14 +230,14 @@ def _cmd(name: str, argv: list[str]) -> Rule | None:
 ### 测试场景：`tests/test_rules.py`（表驱动，`check(shell, argv)`）
 
 **git-bash 拦截（期望类别）：**
-- [ ] `rm -rf /`、`rm -r build`、`rm --recursive x`、`rm -fr x` → delete；`rm -f x.txt`、`rm x.txt` → None
+- [ ] `rm -rf /`、`rm -r build`、`rm -R x`、`rm -Rf /`、`rm --recursive x`、`rm -fr x` → delete；`rm -f x.txt`、`rm x.txt` → None
 - [ ] `shred x` → delete；`dd if=a of=b`、`mkfs.ext4 /dev/sda`、`diskpart`、`format D:`、`wipefs -a x` → disk
 - [ ] `shutdown -h now`、`reboot`、`halt`、`poweroff` → power
 - [ ] `reg delete HKCU\\X /f` → delete
 - [ ] `git reset --hard HEAD~1`、`git -C repo reset --hard` → git；`git reset --soft HEAD~1` → None
 - [ ] `git clean -f`、`git clean -fd`、`git clean -xdf`、`git clean --force` → git；`git clean -n` → None
 - [ ] `git push --force origin main`、`git push -f`、`git push origin +main` → git；`git push -u origin main`、`git push --follow-tags` → None
-- [ ] `git -c core.editor=x commit`、`git -c diff.external=x log`、`git -c filter.x.clean=x status` → git；`git -c user.name=x commit` → None
+- [ ] `git -c core.editor=x commit`、`git -c diff.external=x log`、`git -c filter.x.clean=x status`、`git --config-env=core.pager=NOPE commit` → git；`git -c user.name=x commit` → None
 - [ ] `git config --global core.pager x`、`git config gpg.program x` → git；`git config core.pager`（读）、`git config --get core.editor`、`git config user.name x` → None
 - [ ] `find . -name x -exec rm {} +`、`find . -execdir sh -c "x" ;`、`find . -delete` → delete；`find . -name "*.py" -exec grep foo {} +` → None
 - [ ] `xargs rm`、`xargs -0 -I{} unlink`、`xargs -n 1 sh` → delete；`xargs grep`、`xargs -0 cat`、`ls | xargs`（仅 `xargs` 一个词）→ None
@@ -239,7 +247,7 @@ def _cmd(name: str, argv: list[str]) -> Rule | None:
 **PowerShell 拦截：**
 - [ ] `Remove-Item -Recurse x`、`rm -Recurse -Force x`、`ri -r x`、`rmdir -Rec x`、`rd -R x`、`del -r -fo x`、`erase -Recurse: x` → delete
 - [ ] `rm x.txt`、`Remove-Item -Force x.txt`、`del x.txt` → None
-- [ ] `Format-Volume D`、`diskpart`、`Stop-Computer`、`Restart-Computer`、`Invoke-Expression "x"`、`iex "x"`、`Clear-RecycleBin -Force`、`Start-Process cmd` → 对应类别
+- [ ] `Format-Volume D`、`diskpart`、`Stop-Computer`、`Restart-Computer`、`Invoke-Expression "x"`、`iex "x"`、`Clear-RecycleBin -Force`、`Start-Process cmd`、`shutdown /s /t 0` → 对应类别（shutdown 为 power）
 
 **cmd 拦截：**
 - [ ] `del /s /q x`、`erase /S x`、`rmdir /s /q x`、`rd /S x` → delete；`del x.txt`、`rmdir x` → None

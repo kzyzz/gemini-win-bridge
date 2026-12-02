@@ -184,6 +184,8 @@ def _one(cmd: Cmd, ctx) -> list[Cmd]:
             return _powershell(words, cmd, ctx)
         elif head == "cmd" and any(w.text.lower() in ("/c", "/k") for w in words[1:]):
             return _cmd(words, cmd, ctx)
+        elif head == "cmd":
+            return out(words, "runs an interactive cmd shell")
         elif head == "call" and cmd.shell == "cmd":
             words.pop(0)
             if words and head_name(words[0]) in ("cmd", "powershell", "pwsh", "bash", "sh"):
@@ -257,7 +259,7 @@ def parse(text: str, ctx) -> list[Cmd]:
 - [ ] `P("powershell -File x.ps1 -Arg y")` 与 `P("powershell x.ps1")` 的 `suspicious` 为 `"runs a PowerShell script file"`
 - [ ] `P("cmd /c \"del /s /q x\"")` → `calls == [("cmd", "del /s /q x")]`；`P("cmd /k echo hi & echo bye")` → `calls == [("cmd", "echo hi")]`（bash 层先按 `&` 拆分），且 `echo bye` 自身成为一条 git-bash 命令
 - [ ] 深度：`Ctx.parse` 替身对 git-bash 嵌套计数，`P("bash -c 'bash -c \"bash -c \\\"bash -c rm\\\"\"'")`（4 层）抛 `TooDeep`
-- [ ] 重定向：`P("echo x > /dev/sda")` 的 cmd 为 `["echo","x"]`，`redirects[0].text == "/dev/sda"`；`P("cmd 2>&1 | cat")` 的第一条为 `["cmd"]`，不出现 `["2"]` 或 `["&1"]`
+- [ ] 重定向：`P("echo x > /dev/sda")` 的 cmd 为 `["echo","x"]`，`redirects[0].text == "/dev/sda"`；`P("cmd 2>&1 | cat")` 的第一条为 `["cmd"]` 且 `suspicious == "runs an interactive cmd shell"`，不出现 `["2"]` 或 `["&1"]`
 - [ ] heredoc：`P("cat <<EOF\nrm -rf x\nEOF")` 只有 `["cat"]` 一条（正文不产出命令）
 
 **实现要点：** `expand` 对每条 `Cmd` 调用 `_one`；`_one` 中包装器循环 `continue` 时要重新取 `head`。`_cmd` 找到 `/c` 或 `/k` 后把剩余词用空格拼回内层命令（引号已由词法器处理，内层会再解析一次）。
