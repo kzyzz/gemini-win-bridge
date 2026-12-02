@@ -1,16 +1,15 @@
 """Tests for whole-tree process termination (W-02).
 
-All scenarios use real subprocesses.  Two facts discovered while
-building these tests shape them:
+All scenarios use real subprocesses.  Two platform facts shape them:
 
 * MSYS (Git Bash) spawns every exec'ed child through a short-lived
   fork clone, so MSYS grandchildren are *not* part of the Windows
-  process tree and ``taskkill /T`` cannot reach them — the brief's
-  literal ``sleep 30 &`` scenario would leave the grandchild alive
-  (kept as a skipped test at the bottom for the record).
+  process tree and ``taskkill /T`` cannot reach them.  Job Objects
+  can: every descendant joins the task's job, so the ``sleep 30 &``
+  scenario below — the brief's literal one — now passes unskipped.
 * PowerShell silently refuses to run as a DETACHED_PROCESS, so the
-  daemon scenario uses a ``cmd`` that spawns a ``ping`` — a fully
-  Windows-native tree — instead.
+  daemon scenario uses the brief's original bash command (which works
+  detached) rather than PowerShell.
 """
 
 from __future__ import annotations
@@ -41,6 +40,20 @@ def _skip_without_bash() -> None:
 def _skip_without_powershell() -> None:
     if resolve_shell("powershell") is None:
         pytest.skip("PowerShell is not installed")
+
+
+def _bash_tree_cmd(pid_file: Path) -> str:
+    """The brief's literal scenario: a background ``sleep`` grandchild.
+
+    The script reports the child's Windows pid through the MSYS
+    ``/proc/<pid>/winpid`` pseudo-file, then blocks on ``wait`` —
+    exactly the ``sleep 30 &`` shape the design's tree kill must
+    survive, including the fork-clone grandchild.
+    """
+    return (
+        "sleep 30 & "
+        f"echo $(cat /proc/$!/winpid) > \"{pid_file.as_posix()}\"; wait"
+    )
 
 
 def _powershell_tree_cmd(pid_file: Path) -> str:
@@ -126,7 +139,7 @@ async def test_terminate_tree_kills_grandchild_process(tmp_path):
     assert is_pid_alive(gc_pid)
 
     task.killed = True
-    await terminate_tree(task.proc, can_signal=False)
+    await terminate_tree(task.proc, can_signal=False, job=task.job)
 
     assert task.proc.returncode is not None
     assert await _wait_until_dead(gc_pid)
@@ -135,25 +148,80 @@ async def test_terminate_tree_kills_grandchild_process(tmp_path):
     assert task.exit_code is None
 
 
-async def test_terminate_tree_kills_daemon_tree():
-    _skip_without_powershell()
-    reg = TaskRegistry()
-    # daemon=True adds DETACHED_PROCESS: the process has no console,
-    # so the graceful group event would never apply — taskkill must do
-    # the whole job.  cmd + ping keep a clean Windows process tree.
-    task = await start(reg, "s1", "ping -n 30 127.0.0.1 > nul", "cmd", True, None)
+async def test_terminate_tree_kills_msys_fork_grandchild(tmp_path):
+    """The brief's literal scenario: a job-killed MSYS fork grandchild.
 
-    gc_pid = await _wait_for_children(task.proc.pid)
+    ``sleep 30 &`` under git-bash leaves the sleep outside the Windows
+    process tree (its parent is a dead fork clone), so only the job
+    object — assigned at start, before bash could spawn — reaches it.
+    """
+    _skip_without_bash()
+    reg = TaskRegistry()
+    pid_file = tmp_path / "gc.pid"
+    task = await start(reg, "s1", _bash_tree_cmd(pid_file), "git-bash", False, None)
+
+    gc_pid = await _read_pid_file(pid_file)
     assert is_pid_alive(gc_pid)
 
     task.killed = True
-    await terminate_tree(task.proc, can_signal=False)
+    await terminate_tree(task.proc, can_signal=False, job=task.job)
 
     assert task.proc.returncode is not None
     assert await _wait_until_dead(gc_pid)
     assert await wait(task, 10000)
     assert task.status == "killed"
     assert task.exit_code is None
+
+
+async def test_terminate_tree_kills_daemon_tree(tmp_path):
+    _skip_without_bash()
+    reg = TaskRegistry()
+    # daemon=True adds DETACHED_PROCESS: the process has no console,
+    # so the graceful group event would never apply — the job
+    # termination must do the whole job (CTRL_BREAK cannot reach a
+    # detached task, by design).
+    pid_file = tmp_path / "gc.pid"
+    task = await start(reg, "s1", _bash_tree_cmd(pid_file), "git-bash", True, None)
+
+    gc_pid = await _read_pid_file(pid_file)
+    assert is_pid_alive(gc_pid)
+
+    task.killed = True
+    await terminate_tree(task.proc, can_signal=False, job=task.job)
+
+    assert task.proc.returncode is not None
+    assert await _wait_until_dead(gc_pid)
+    assert await wait(task, 10000)
+    assert task.status == "killed"
+    assert task.exit_code is None
+
+
+async def test_terminate_tree_graceful_then_kill():
+    """can_signal=True: graceful CTRL_BREAK first, bounded either way.
+
+    ``read v`` keeps bash alive until it is stopped.  When bash reacts
+    to CTRL_BREAK the graceful window ends early; when it does not,
+    the 3 s window elapses and the job termination cleans up.  Both
+    outcomes finish promptly and leave a fully dead tree.
+    """
+    _skip_without_bash()
+    reg = TaskRegistry()
+    task = await start(reg, "s1", "read v", "git-bash", False, None)
+
+    assert not await wait(task, 500)
+
+    task.killed = True
+    t0 = time.monotonic()
+    await terminate_tree(task.proc, can_signal=True, job=task.job)
+    elapsed = time.monotonic() - t0
+
+    assert task.proc.returncode is not None
+    assert await wait(task, 10000)
+    assert task.status == "killed"
+    assert task.exit_code is None
+    # 3 s graceful window + 3 s job window + bounded teardown; the
+    # call must never hang regardless of how bash handled the event.
+    assert elapsed < 10
 
 
 # --- Drain after termination --------------------------------------------------
@@ -169,38 +237,10 @@ async def test_kill_lets_the_drain_finish_as_killed():
     assert not await wait(task, 500)
 
     task.killed = True
-    await terminate_tree(task.proc, can_signal=False)
+    await terminate_tree(task.proc, can_signal=False, job=task.job)
 
     assert task.proc.returncode is not None
     assert await wait(task, 10000)
     assert task.status == "killed"
     assert task.exit_code is None
     assert reg.get(task.id) is task
-
-
-# --- The brief's literal MSYS scenario, kept for the record --------------------
-
-
-@pytest.mark.skip(
-    reason="MSYS bash spawns children through a short-lived fork clone, so "
-    "the grandchild's Windows parent is gone and taskkill /T cannot reach "
-    "it; the grandchild survives the tree kill. See task-11-12-report.md."
-)
-async def test_taskkill_cannot_reach_msys_fork_grandchild(tmp_path):
-    _skip_without_bash()
-    reg = TaskRegistry()
-    pid_file = tmp_path / "gc.pid"
-    cmd = (
-        "bash -c 'sleep 30 & "
-        f"echo $(cat /proc/$!/winpid) > \"{pid_file.as_posix()}\"; wait'"
-    )
-    task = await start(reg, "s1", cmd, "git-bash", False, None)
-
-    gc_pid = await _read_pid_file(pid_file)
-
-    task.killed = True
-    await terminate_tree(task.proc, can_signal=False)
-
-    assert task.proc.returncode is not None
-    assert not is_pid_alive(gc_pid)
-    assert await wait(task, 10000)

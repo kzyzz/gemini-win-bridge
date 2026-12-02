@@ -43,6 +43,9 @@ class Task:
     killed: bool = False
     summary: str = ""
     reader: Any = None
+    #: Windows job object keeping the whole spawn tree killable
+    #: (``gwb.commands.job.Job`` or ``None``); see design §5.3.
+    job: Any = None
 
 
 class TaskRegistry:

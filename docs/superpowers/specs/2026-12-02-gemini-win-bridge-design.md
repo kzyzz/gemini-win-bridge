@@ -147,7 +147,7 @@ gwb/
 **终止顺序**
 1. 仅当进程带控制台（非守护进程且 `serve` 自身有控制台）时尝试向进程组发 CTRL_BREAK；发送失败或已 detached 时不抛错、**不等待**，直接进入下一步。
 2. 发送成功则等待 3 秒；仍存活进入下一步。
-3. `taskkill /PID <pid> /T /F`（整棵树）。选 `taskkill` 而非 Job Objects：零依赖、PyInstaller 下无 ctypes 结构体风险。
+3. 整树终止分两步配合：趁根进程存活先 `taskkill /PID <pid> /T /F` 清掉 Windows 父子链内的原生子树，再 `TerminateJobObject` 兜底——启动时每个任务进程即挂入独立 Job Object（ctypes，纯标量参数、无结构体，PyInstaller 无风险）。引入 Job Object 的原因：MSYS fork/exec 出的孙进程不在 Windows 进程树内、`taskkill /T` 够不到，只能靠 Job 整树覆盖；反之经 shell broker（如 PowerShell `Start-Process`）启动的孙进程不在 Job 内、且根进程死后 taskkill 也够不到，故 taskkill 必须先行。无 job 句柄时仅 taskkill。
 4. 仍存活则对进程自身 `kill()` 作最后兜底。
 5. 终止后记录退出状态为「已终止」而非正常退出码。
 

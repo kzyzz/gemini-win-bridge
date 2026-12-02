@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 
+from gwb.commands import job as jobs
 from gwb.commands.tasks import Task, TaskRegistry, new_id
 from gwb.constants import CMD_OUTPUT_MAX_BYTES
 
@@ -133,6 +134,15 @@ async def start(
         started=time.time(),
         summary=summary,
     )
+    # Every Windows task gets its own job object, assigned to the
+    # process right after the spawn and before it can spawn children:
+    # MSYS fork/exec grandchildren are invisible to tree walkers like
+    # taskkill /T, but they all join the job, which terminate_tree can
+    # then kill in one stroke (design §5.3).
+    task.job = jobs.create()
+    if task.job is not None and not task.job.assign(proc.pid):
+        task.job.close()
+        task.job = None
     registry.add(task)
     task.reader = asyncio.get_running_loop().create_task(_drain(task, registry))
     return task
@@ -169,6 +179,12 @@ async def _drain(task: Task, registry: TaskRegistry) -> None:
         task.exit_code = code
     task.finished = time.time()
     registry.finish(task)
+    # The job handle lives exactly as long as the task; closing here
+    # covers natural exits (close is idempotent, so a job already
+    # closed by terminate_tree is safe).
+    job, task.job = task.job, None
+    if job is not None:
+        job.close()
 
 
 async def wait(task: Task, ms: int) -> bool:
