@@ -64,6 +64,12 @@ BLOCKED = [
     ("git-bash", "cat f > '" + DEVICE + "'", "disk"),
     ("git-bash", "cat f > " + DEVICE.replace("\\", "\\\\"), "disk"),
     ("git-bash", "sudo tee x > /dev/nvme0n1", "disk"),
+    # NT volume-namespace spellings also reach the raw volume: in git-bash
+    # `//?/C:` is the POSIX-style spelling of `\\?\C:`, and single quotes
+    # deliver the volume path verbatim; cmd passes it through untouched.
+    ("git-bash", "cat f > //?/C:", "disk"),
+    ("git-bash", "cat f > '\\\\?\\C:'", "disk"),
+    ("cmd", "copy x \\\\?\\C:", "disk"),
     # --- command name from a variable ---
     ("git-bash", "$CMD x", "dynamic"),
     ("git-bash", "${CMD} -rf x", "dynamic"),

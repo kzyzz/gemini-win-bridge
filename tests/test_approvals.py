@@ -10,26 +10,30 @@ def test_create_returns_hex_id_and_lists_as_pending():
     assert approval in store.pending()
 
 
-def test_approve_then_consume_is_one_time():
+def test_approve_then_consume_is_one_time_and_session_scoped():
     store = Approvals()
     approval = store.create("sess-1", "rm -rf x", "needs a wipe")
     assert store.approve(approval.id) is approval
     assert approval.approved
-    assert store.consume("rm -rf x") is approval
-    assert store.consume("rm -rf x") is None
+    # Session isolation: another session cannot consume sess-1's approval
+    # (checked first, while the approval is still in the store).
+    assert store.consume("rm -rf x", "sess-2") is None
+    # One-time: the owning session consumes it exactly once.
+    assert store.consume("rm -rf x", "sess-1") is approval
+    assert store.consume("rm -rf x", "sess-1") is None
 
 
 def test_consume_requires_exact_command_string():
     store = Approvals()
     approval = store.create("sess-1", "rm -rf x", "needs a wipe")
     store.approve(approval.id)
-    assert store.consume("rm -rf x ") is None
+    assert store.consume("rm -rf x ", "sess-1") is None
 
 
 def test_unapproved_not_consumed_and_deny_removes():
     store = Approvals()
     approval = store.create("sess-1", "rm -rf x", "needs a wipe")
-    assert store.consume("rm -rf x") is None
+    assert store.consume("rm -rf x", "sess-1") is None
     assert store.deny(approval.id) is True
     assert store.pending() == []
 
@@ -38,7 +42,7 @@ def test_expired_items_are_purged():
     store = Approvals()
     store.create("sess-1", "rm -rf x", "needs a wipe", now=0)
     assert store.pending(now=301) == []
-    assert store.consume("rm -rf x", now=301) is None
+    assert store.consume("rm -rf x", "sess-1", now=301) is None
 
 
 def test_max_pending_evicts_oldest():

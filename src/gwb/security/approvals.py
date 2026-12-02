@@ -49,11 +49,11 @@ class Approvals:
     def deny(self, approval_id: str) -> bool:
         return self._items.pop(approval_id, None) is not None
 
-    def consume(self, command: str, now: float | None = None) -> Approval | None:
+    def consume(self, command: str, session_id: str, now: float | None = None) -> Approval | None:
         now = time.time() if now is None else now
         self._purge(now)
         for key, approval in list(self._items.items()):
-            if approval.approved and approval.command == command:
+            if approval.approved and approval.command == command and approval.session_id == session_id:
                 del self._items[key]
                 return approval
         return None
