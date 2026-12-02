@@ -12,9 +12,11 @@ def t(key: str, lang: str = "en", **kw) -> str:
 
     - Missing key: the key itself is returned.
     - Missing placeholder arguments: the unformatted template is returned.
-    - Unknown language falls back to English.
+    - Unknown language: ValueError is raised.
     """
-    table = MESSAGES.get(lang, MESSAGES["en"])
+    if lang not in MESSAGES:
+        raise ValueError(f"unknown language {lang!r}")
+    table = MESSAGES[lang]
     text = table.get(key)
     if text is None:
         return key

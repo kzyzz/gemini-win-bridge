@@ -1,5 +1,7 @@
 """Tests for gwb.i18n: catalog shape and t() behavior."""
 
+import pytest
+
 from gwb.i18n import MESSAGES, t
 
 
@@ -23,8 +25,9 @@ def test_missing_placeholder_returns_unformatted_text():
     assert s == MESSAGES["en"]["serve.listening"]
 
 
-def test_unknown_language_falls_back_to_english():
-    assert t("cli.no_config", "fr") == MESSAGES["en"]["cli.no_config"]
+def test_unknown_language_raises():
+    with pytest.raises(ValueError):
+        t("cli.no_config", "fr")
 
 
 def test_all_placeholder_keys_format_cleanly():

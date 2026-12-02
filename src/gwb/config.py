@@ -207,8 +207,8 @@ def parse_config(data: dict) -> Config:
         resolved.append(item)
 
     language = data.get("language", _detect_language())
-    if not isinstance(language, str) or not language:
-        raise ConfigError("language must be a non-empty string")
+    if language not in ("zh", "en"):
+        raise ConfigError(f"language must be 'zh' or 'en', got {language!r}")
 
     shell = data.get("shell", "git-bash")
     if shell not in SHELLS:

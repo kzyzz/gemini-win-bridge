@@ -61,6 +61,7 @@ def test_explicit_listen_host_wins(cfg_dir):
         {"connect": "public"},
         {"connect": "tailscale", "publicBaseUrl": "http://example.com"},
         {"shell": "zsh"},
+        {"language": "nope"},
         {"workspace": ["relative/path"]},
         {"workspace": []},
     ],
