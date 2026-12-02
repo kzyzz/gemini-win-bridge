@@ -113,6 +113,8 @@ def check(shell: str, argv: list[str]) -> Rule | None:
 
 
 def _posix(name: str, argv: list[str]) -> Rule | None:
+    if any(_DEVICE.match(a) for a in argv):
+        return Rule("disk", "command references a raw device")
     if name in DISK_TOOLS or name.startswith("mkfs"):
         return Rule("disk", f"{name} writes to raw disks")
     if name in POWER_TOOLS:
@@ -200,6 +202,8 @@ def _xargs(argv: list[str]) -> Rule | None:
 
 
 def _powershell(name: str, argv: list[str]) -> Rule | None:
+    if any(_DEVICE.match(a) for a in argv):
+        return Rule("disk", "command references a raw device")
     if name in PS_DISK:
         return Rule("disk", f"{name} formats or wipes disks")
     if name in PS_POWER:
@@ -214,6 +218,8 @@ def _powershell(name: str, argv: list[str]) -> Rule | None:
 
 
 def _cmd(name: str, argv: list[str]) -> Rule | None:
+    if any(_DEVICE.match(a) for a in argv):
+        return Rule("disk", "command references a raw device")
     if name in CMD_DELETE and cmd_flag(argv, "s"):
         return Rule("delete", "del /s deletes files from all subdirectories")
     if name in CMD_RMDIR and cmd_flag(argv, "s"):

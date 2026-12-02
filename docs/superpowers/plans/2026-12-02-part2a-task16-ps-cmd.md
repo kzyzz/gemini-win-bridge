@@ -40,6 +40,8 @@ def lex(s: str) -> list[Tok]:
     def var(i: int) -> int:
         nonlocal has_var
         m = _VAR.match(s, i)
+        if m is None:
+            raise LexError("unrecognized variable syntax")
         buf.append(m.group(0))
         has_var = True
         return m.end()
@@ -64,10 +66,13 @@ def lex(s: str) -> list[Tok]:
         elif c == "'":
             j = i + 1
             out = []
-            while j < n and s[j] != "'":
-                if s[j + 1 : j + 2] == "'":
-                    out.append("'")
-                    j += 2
+            while j < n:
+                if s[j] == "'":
+                    if s[j + 1 : j + 2] == "'":
+                        out.append("'")
+                        j += 2
+                    else:
+                        break
                 else:
                     out.append(s[j])
                     j += 1
@@ -186,7 +191,7 @@ def lex(s: str) -> list[Tok]:
 
     def flush() -> None:
         nonlocal has_var, quoted
-        if buf or quoted:
+        if buf or quoted or has_var:
             toks.append(Tok("word", "".join(buf), has_var, quoted))
         buf.clear()
         has_var = False
@@ -275,7 +280,7 @@ def parse(text: str, ctx) -> list[Cmd]:
 **PowerShell：**
 - [ ] `PS("Get-ChildItem | Remove-Item -Recurse x; Write-Output ok")` == `[(["Get-ChildItem"],{}),(["Remove-Item","-Recurse","x"],{}),(["Write-Output","ok"],{})]`
 - [ ] `PS("ri -r 'a b' -fo")` 得 `["ri","-r","a b","-fo"]`；`PS("rm `$HOME -r")` 得 `["rm","$HOME","-r"]`（反引号转义）
-- [ ] `PS("$env:GIT_EDITOR = \"x\"; git commit")` == `[([],{"GIT_EDITOR":""}),(["x"],{}),(["git","commit"],{})]`；`PS("$x = Remove-Item -Recurse y")` == `[(["Remove-Item","-Recurse","y"],{})]`（赋值左侧被丢弃，空 argv 的 Cmd 由守卫层忽略）
+- [ ] `PS("$env:GIT_EDITOR = \"x\"; git commit")` == `[(["x"],{"GIT_EDITOR":""}),(["git","commit"],{})]`；`PS("$x = Remove-Item -Recurse y")` == `[(["Remove-Item","-Recurse","y"],{})]`（赋值左侧被丢弃，空 argv 的 Cmd 由守卫层忽略）
 - [ ] `PS("Write-Output \"$(Remove-Item -Recurse x)\"")` → `calls == [("powershell","Remove-Item -Recurse x")]`，并产出 `["INNER:Remove-Item -Recurse x"]`
 - [ ] `PS("if (Test-Path x) { rm -r y }")` 产出 `["if"]`、`["Test-Path","x"]`、`["rm","-r","y"]`
 - [ ] `PS(". .\\evil.ps1")` 的第一条 `suspicious` 非空
