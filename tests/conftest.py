@@ -1,4 +1,4 @@
-r"""Shared Windows interop helpers for the gwb tests."""
+r"""Shared fixtures and Windows interop helpers for the gwb tests."""
 
 from __future__ import annotations
 
@@ -6,6 +6,10 @@ import ctypes
 import string
 import subprocess
 import sys
+
+import pytest
+
+from gwb.files.access import PathGuard, sensitive_paths
 
 
 def short_path_of(path: str) -> str:
@@ -40,3 +44,17 @@ def mount_subst(target: str) -> str | None:
 def unmount_subst(drive: str) -> None:
     """Remove a subst drive mapping created by :func:`mount_subst`."""
     subprocess.run(["subst", drive, "/d"], capture_output=True)
+
+
+@pytest.fixture
+def ws(tmp_path):
+    """Workspace root: ``tmp_path/ws``, already created."""
+    d = tmp_path / "ws"
+    d.mkdir()
+    return d
+
+
+@pytest.fixture
+def guard(ws, tmp_path):
+    """PathGuard rooted at *ws*, with the test config dir blacklisted."""
+    return PathGuard([str(ws)], sensitive_paths(tmp_path / "cfg"))
