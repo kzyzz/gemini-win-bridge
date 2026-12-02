@@ -212,8 +212,7 @@ def lex(s: str) -> list[Tok]:
             i += 1
             while i < n and s[i] != '"':
                 if s[i] in "%!":
-                    m = re.match(r"([%!])[^%!
-]+", s[i:])
+                    m = re.match(r"([%!])[^%!\n]+\1", s[i:])
                     if m:
                         has_var = True
                         i += m.end()

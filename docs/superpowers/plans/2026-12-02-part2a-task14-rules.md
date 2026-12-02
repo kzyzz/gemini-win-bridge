@@ -212,7 +212,7 @@ def _powershell(name: str, argv: list[str]) -> Rule | None:
         return Rule("dynamic", f"{name} runs commands that cannot be inspected")
     if name in PS_REMOVE and ps_param(argv, "recurse"):
         return Rule("delete", "Remove-Item deletes directories recursively")
-    if name == "shutdown":
+    if name in ("shutdown", "forfiles"):
         return _cmd(name, argv)
     return None
 
