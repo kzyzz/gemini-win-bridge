@@ -211,6 +211,13 @@ def lex(s: str) -> list[Tok]:
         elif c == '"':
             i += 1
             while i < n and s[i] != '"':
+                if s[i] in "%!":
+                    m = re.match(r"([%!])[^%!
+]+", s[i:])
+                    if m:
+                        has_var = True
+                        i += m.end()
+                        continue
                 buf.append(s[i])
                 i += 1
             i += 1
@@ -291,7 +298,7 @@ def parse(text: str, ctx) -> list[Cmd]:
 **cmd：**
 - [ ] `C("dir && del /s /q x & echo ok")` == `[["dir"],["del","/s","/q","x"],["echo","ok"]]`
 - [ ] `C("echo ^& hi")` == `[["echo","&","hi"]]`；`C("echo \"a b\"")` == `[["echo","a b"]]`
-- [ ] `C("echo %CD% !VAR!")` 的 argv 为 `["echo",""]`（变量未解析，`has_var=True`）
+- [ ] `C("echo %CD% !VAR!")` 的 argv 为 `["echo","",""]`，两个空词 `has_var=True`；`C("echo %CD%")` 得 `["echo",""]`；`C("\"%CD%\" x")` 得 `["","x"]` 且首词 `has_var=True`（引号内变量同样展开为空词）
 - [ ] `C("set GIT_EDITOR=x & git commit")` == `[([],{"GIT_EDITOR":"x"}),(["git","commit"],{})]`
 - [ ] `C("if exist x del /s /q y")` 的唯一一条 `suspicious` 非空
 - [ ] `C("@echo off & rem comment & :: label & dir")` == `[["echo","off"],["dir"]]`

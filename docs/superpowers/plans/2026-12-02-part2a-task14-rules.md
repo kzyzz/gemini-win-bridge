@@ -230,6 +230,8 @@ def _cmd(name: str, argv: list[str]) -> Rule | None:
         return Rule("power", "shutdown turns off or restarts the machine")
     if name == "reg" and len(argv) > 1 and argv[1].lower() == "delete":
         return Rule("delete", "reg delete removes registry keys")
+    if name == "forfiles" and cmd_flag(argv, "c"):
+        return Rule("dynamic", "forfiles runs an arbitrary command")
     return None
 ```
 
