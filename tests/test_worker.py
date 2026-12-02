@@ -10,6 +10,7 @@ import os
 import sys
 
 from gwb.codemode.protocol import dump, load
+from gwb.commands.terminate import dispose
 
 TOOLS = ("read_file", "write_file")
 
@@ -60,6 +61,10 @@ async def run_worker(code, tools=TOOLS, respond=None):
             if msg.get("op") in ("result", "error"):
                 break
     _, stderr = await proc.communicate()
+    # The transport of an exited process is never closed by asyncio
+    # itself; without this a garbage-collected one can surface as an
+    # "Event loop is closed" unraisable in a later, unrelated test.
+    dispose(proc)
     return last, stderr.decode("utf-8", "replace"), lines
 
 
@@ -176,6 +181,7 @@ async def test_env_isolation():
     )
     header = dump({"code": 'print("ok")', "tools": list(TOOLS)}).encode("utf-8")
     stdout, stderr = await proc.communicate(header)
+    dispose(proc)
     text = stderr.decode("utf-8", "replace")
     assert proc.returncode == 0, text
     lines = [load(raw) for raw in stdout.splitlines() if raw]
@@ -192,4 +198,5 @@ async def test_broken_header_exit_code():
         env=CHILD_ENV,
     )
     await proc.communicate(b"not json\n")
+    dispose(proc)
     assert proc.returncode == 2

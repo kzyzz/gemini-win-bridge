@@ -30,6 +30,7 @@ from mcp.types import (
 )
 
 from gwb import __version__
+from gwb.codemode.manager import ExecutionManager
 from gwb.constants import (
     APP_NAME,
     FIND_MAX_HITS,
@@ -41,7 +42,8 @@ from gwb.constants import (
 )
 from gwb.context import AppContext
 from gwb.server.schema import sanitize
-from gwb.tools.dispatcher import Dispatcher, Handler, HANDLERS
+from gwb.tools import codemode_tools
+from gwb.tools.dispatcher import Dispatcher, HANDLERS
 
 SERVER_NAME = APP_NAME
 
@@ -505,11 +507,15 @@ def build_server(ctx: AppContext) -> tuple[Server, Dispatcher]:
 
     The handler table is ``HANDLERS`` (file, search, command and info
     tools — Task 19 already merged command_tools into it) plus the Code
-    Mode handlers.  ``codemode_tools`` does not exist yet: an empty dict
-    stands in until Task 22 replaces it.
+    Mode handlers.  The merge happens here rather than in
+    ``dispatcher.py`` on purpose: codemode_tools pulls in the manager,
+    which imports the dispatcher, so merging it there would be a cycle.
+    The dispatcher is also the bridge every Code Mode tool call goes
+    through, so an :class:`~gwb.codemode.manager.ExecutionManager`
+    around it is attached to the context here.
     """
-    codemode_handlers: dict[str, Handler] = {}  # Task 22: codemode_tools.handlers()
-    dispatcher = Dispatcher(ctx, {**HANDLERS, **codemode_handlers})
+    dispatcher = Dispatcher(ctx, {**HANDLERS, **codemode_tools.handlers()})
+    ctx.executions = ExecutionManager(dispatcher)
     server = Server(
         SERVER_NAME,
         version=version(),

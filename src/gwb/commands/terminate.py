@@ -43,6 +43,23 @@ def has_console() -> bool:
         return False
 
 
+def dispose(proc) -> None:
+    """Close the dead *proc*'s subprocess transport.
+
+    asyncio never closes it on its own: the pipes may see EOF, but the
+    transport lingers until the garbage collector runs, and one
+    collected after its event loop has closed surfaces as an "Event
+    loop is closed" unraisable.  Every gwb spawn site therefore calls
+    this once the process is confirmed dead; no public accessor for the
+    transport exists, hence the private attribute.  The close is
+    idempotent, so a transport already closed by :func:`terminate_tree`
+    is safe.
+    """
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        transport.close()
+
+
 async def terminate_tree(proc, *, can_signal: bool, job=None) -> None:
     """Stop *proc* and everything it spawned.
 
@@ -120,6 +137,9 @@ async def _kill_tree(proc) -> None:
             stderr=asyncio.subprocess.DEVNULL,
         )
         await killer.wait()
+        # See :func:`dispose`: the killer's own transport must not
+        # linger either.
+        dispose(killer)
     except (NotImplementedError, OSError):
         # No subprocess support on this event loop, or no taskkill on
         # this machine — the last-resort kill still handles the root.

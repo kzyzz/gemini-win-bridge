@@ -16,6 +16,7 @@ import sys
 import time
 
 from gwb.commands import job as jobs
+from gwb.commands.terminate import dispose
 from gwb.commands.tasks import Task, TaskRegistry, new_id
 from gwb.constants import CMD_OUTPUT_MAX_BYTES
 
@@ -178,6 +179,9 @@ async def _drain(task: Task, registry: TaskRegistry) -> None:
         task.status = "done" if code == 0 else "failed"
         task.exit_code = code
     task.finished = time.time()
+    # asyncio never closes the transport of an exited process itself;
+    # see gwb.commands.terminate.dispose for why it must not linger.
+    dispose(task.proc)
     registry.finish(task)
     # The job handle lives exactly as long as the task; closing here
     # covers natural exits (close is idempotent, so a job already
