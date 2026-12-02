@@ -41,6 +41,7 @@ class Task:
     finished: float | None = None
     truncated: bool = False
     killed: bool = False
+    summary: str = ""
     reader: Any = None
 
 

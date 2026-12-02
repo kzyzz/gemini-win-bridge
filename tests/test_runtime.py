@@ -320,3 +320,14 @@ def test_new_ids_are_unique_and_prefixed():
     assert a != b
     assert a.startswith("t-")
     assert len(a) == len("t-") + 6
+
+
+def test_task_accepts_summary_and_defaults_to_empty():
+    assert Task(
+        id="t-1",
+        session_id="s",
+        command="echo",
+        daemon=False,
+        proc=None,
+        started=1.0,
+    ).summary == ""
