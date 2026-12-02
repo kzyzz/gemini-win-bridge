@@ -70,7 +70,8 @@ fixture：`ctx`（`AppContext`，`guard` 根为 `tmp_path/"ws"`，敏感目录 `
 - [ ] `read_file(Path=a.png)`（有效 PNG 头）→ 首块 `{"type":"image"}`，审计摘要不含 base64 本体（`"data"` 键不存在）
 - [ ] `write_file(Path=ws/new/d/f.txt, Content="x")` 创建成功；会话 S1 再写不带 `Overwrite` → 错误
 - [ ] 认领：S1 写 `ws/a/b.txt` 后，S2 写 `ws/a/b.txt` → 错误含 `S1`；S2 写 `ws/a` → 错误；S2 写 `ws/a/b.txt/child.txt` → 错误（PathGuard 放行但认领冲突，或路径非法错误，二选一均可接受，断言 `is_error`）；S2 写 `ws/other.txt` → 成功；S1 自己再写 → 成功
-- [ ] `edit_file`：建立 `aaa\nbbb\nccc\n`，`edit_file(Target="bbb", Replacement="X")` 成功；`Target="zzz"` → 错误含 `not found`；`edit_file` 后路径被认领
+- [ ] `write_file(Path=ws/new/d/f.txt, Content="x", ArtifactMetadata={"id": "a1"})` 创建成功（`ArtifactMetadata` 是兼容字段，忽略）；同样传 `ArtifactMetadata=None` 也成功
+- [ ] `edit_file`：建立 `aaa\nbbb\nccc\n`，`edit_file(Target="bbb", Replacement="X", ArtifactMetadata=None)` 成功；`Target="zzz"` → 错误含 `not found`；`edit_file` 后路径被认领
 - [ ] `list_dir(Path=ws)` → 含 `src/`；`list_dir(Path=a.txt)` → 含 `directory`；`list_dir` 不列出 `ws/.ssh/k`（敏感子目录条目被跳过）
 - [ ] `grep_search(Path=ws, Query="foo")` → 文本含 `:2:`；`Query="["`, `IsRegex=true` → 含 `regular expression`；`Query=""` → 错误
 - [ ] `find_by_name(Path=ws, Pattern="*.py")` → 含 `a.py`；无命中 → `[no matches]`
