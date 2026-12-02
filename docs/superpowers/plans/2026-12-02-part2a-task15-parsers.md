@@ -255,7 +255,7 @@ def parse(text: str, ctx) -> list[Cmd]:
 - [ ] 透传：`P("powershell -NoProfile -Command \"rm -r x\"")` → `ctx.calls == [("powershell", "rm -r x")]`，返回 1 条 `("powershell", ["INNER:rm -r x"], None)`
 - [ ] `P("powershell -ExecutionPolicy Bypass -EncodedCommand <b64>")`（`<b64>` 为 `"Remove-Item x"` 的 UTF-16LE base64）→ `calls == [("powershell", "Remove-Item x")]`；`-EncodedCommand "@@@"` 抛 `LexError`
 - [ ] `P("powershell -File x.ps1 -Arg y")` 与 `P("powershell x.ps1")` 的 `suspicious` 为 `"runs a PowerShell script file"`
-- [ ] `P("cmd /c \"del /s /q x\"")` → `calls == [("cmd", "del /s /q x")]`；`P("cmd /k echo hi & echo bye")` → `calls == [("cmd", "echo hi & echo bye")]`，且 `echo bye` 自身成为一条 git-bash 命令
+- [ ] `P("cmd /c \"del /s /q x\"")` → `calls == [("cmd", "del /s /q x")]`；`P("cmd /k echo hi & echo bye")` → `calls == [("cmd", "echo hi")]`（bash 层先按 `&` 拆分），且 `echo bye` 自身成为一条 git-bash 命令
 - [ ] 深度：`Ctx.parse` 替身对 git-bash 嵌套计数，`P("bash -c 'bash -c \"bash -c \\\"bash -c rm\\\"\"'")`（4 层）抛 `TooDeep`
 - [ ] 重定向：`P("echo x > /dev/sda")` 的 cmd 为 `["echo","x"]`，`redirects[0].text == "/dev/sda"`；`P("cmd 2>&1 | cat")` 的第一条为 `["cmd"]`，不出现 `["2"]` 或 `["&1"]`
 - [ ] heredoc：`P("cat <<EOF\nrm -rf x\nEOF")` 只有 `["cat"]` 一条（正文不产出命令）
