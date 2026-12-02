@@ -21,7 +21,7 @@
 7. **配置**：`gwb config show|set`，键表（`workspace`、`connect`、`listenPort`、`listenHost`、`publicBaseUrl`、`shell`、`language`、`holdMs`），配置目录位置
 8. **命令参考**：11 个子命令各一行
 9. **工具一览**：12 个工具名 + 一句话
-10. **安全模型**：白名单/黑名单（`.ssh`、`.gnupg`、`.aws`、`.config/gcloud`、凭据目录、`.env*`、`*cookies*`、`id_rsa*`、`*.pfx` 等由实现列举）；危险命令类别；审批流程（拒绝 → `/web` 批准 → `Confirm=true` 重试，5 分钟内、一次性）；stdio 模式危险命令永不可用；审计记录保留 200 条
+10. **安全模型**：白名单/黑名单（任务书 §2.6.2 的主目录清单：`.ssh`、`.gnupg`、`.aws`、`.kube`、`.docker`、`.gemini`、`.azure`、`.password-store`、`.config/gh`、`.config/gcloud`、`.config/configstore`、`.config/op`、`.local/share/keyrings`、`.netrc`、`.git-credentials`、`.pypirc`、`.npmrc`，加 `%APPDATA%\Microsoft\Credentials`、`%LOCALAPPDATA%\Microsoft\Credentials` 与本程序配置目录）；危险命令类别；审批流程（拒绝 → `/web` 批准 → `Confirm=true` 重试，5 分钟内、一次性）；stdio 模式危险命令永不可用；审计记录保留 200 条
 11. **可选自启**（默认关闭）：`schtasks /create /tn "gwb serve" /tr "\"C:\path\gwb.exe\" serve" /sc onlogon`，说明这是前台进程被计划任务拉起、输出不可见；卸载命令 `/delete`
 12. **故障排查**：`doctor` 全绿但 Gemini 连不上 → 检查 hostname 是否已挂另一个连接器（401）；隧道模式 401 → 重新授权（重启后 token 失效，已知限制）；`port taken` → 自动换端口，以 `gwb status` 为准；Code Mode `SnippetRejected` → 只允许白名单内建名、`await` 只能用在 `tools.*`；长路径 → 开启系统 `LongPathsEnabled`
 13. **卸载**：`gwb stop` → 删除 `%USERPROFILE%\.gemini-win-bridge` → 删除 exe/`pip uninstall gwb` → 如配置过自启 `schtasks /delete /tn "gwb serve"`
