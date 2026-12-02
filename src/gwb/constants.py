@@ -24,6 +24,10 @@ WAIT_MS_DEFAULT = 1000
 WAIT_MS_MIN = 500
 WAIT_MS_MAX = 10000
 
+# --- Path normalization ------------------------------------------------------
+# Paths at or above this length get the extended-length \\?\ prefix.
+LONG_PATH_MIN = 240
+
 # --- File reading ----------------------------------------------------------
 READ_MAX_LINES = 800
 READ_MAX_BYTES = 46080
