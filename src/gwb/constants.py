@@ -51,6 +51,8 @@ TASKS_KEEP = 20
 AUDIT_MAX = 200
 AUDIT_ARG_CHARS = 500
 AUDIT_OUT_CHARS = 1500
+# Dispatcher audit summaries: characters kept per text content block.
+AUDIT_SUMMARY_CHARS = 200
 
 # --- Code-mode (funnel) ----------------------------------------------------
 CODEMODE_MAX_CALLS = 64
