@@ -1,0 +1,9 @@
+.superpowers/
+.worktrees/
+__pycache__/
+*.pyc
+.venv/
+dist/
+build/
+.pytest_cache/
+*.egg-info/
