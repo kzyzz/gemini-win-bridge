@@ -59,6 +59,11 @@ class Validator:
             raise SnippetRejected(f"{type(node).__name__} is not allowed")
         if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
             raise SnippetRejected("assignment to attributes or subscripts is not allowed")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+                and node.func.attr in ("format", "format_map"):
+            raise SnippetRejected("str.format/format_map are not available; use f-strings")
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in INJECTED:
+            raise SnippetRejected(f"name {node.id!r} is reserved")
         if isinstance(node, ast.Attribute):
             self._attr(node)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):

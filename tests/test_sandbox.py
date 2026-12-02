@@ -49,6 +49,8 @@ class TestAllowed:
         "[1, 2].copy()",
         '{}.get("k")',
         "isinstance({}, dict)",
+        # builtin format(value, spec) does not walk attributes, unlike str.format
+        'format(1, "d")',
     ])
     def test_snippet(self, code):
         ok(code)
@@ -123,6 +125,18 @@ class TestRejected:
         "await tools.read_file",
     ])
     def test_bad_await(self, code):
+        bad(code)
+
+    @pytest.mark.parametrize("code", [
+        '"{0.__class__}".format(x)',
+        '"{0}".format_map(x)',
+        "tools = json\nreturn tools",
+        # with the argument assigned in-snippet, only the format ban can
+        # reject these — proving the check fires, not the undefined-name rule
+        'x = 1\nreturn "{0.__class__}".format(x)',
+        'x = {}\nreturn "{0}".format_map(x)',
+    ])
+    def test_format_string_channel_and_injected_rebinding(self, code):
         bad(code)
 
     @pytest.mark.parametrize("code", [
