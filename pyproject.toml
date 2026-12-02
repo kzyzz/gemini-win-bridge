@@ -1,0 +1,30 @@
+[project]
+name = "gemini-win-bridge"
+version = "0.1.0"
+description = "Windows-native MCP bridge server for Gemini CLI"
+license = { file = "LICENSE" }
+authors = [{ name = "syen" }]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+gwb = "gwb.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=0.23",
+    "pyinstaller>=6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/gwb"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
