@@ -186,7 +186,7 @@ tests/conftest.py  tests/test_{constants,config,i18n,paths,access,runtime,read,w
 - `session.py`：`current_session_id() -> str`（ContextVar，默认 `"stateless"`）、`bind_session(sid: str) -> Token`、`reset_session(tok) -> None`；`@dataclass class Session(id: str, claims: Claims = field(default_factory=Claims), last_active: float = field(default_factory=time.time), tasks: TaskRegistry = field(default_factory=TaskRegistry))`；`class SessionStore(idle_s: int)`：`get(sid) -> Session`（不存在则创建；每次 `get` 刷新 `last_active`）、`touch(sid)`、`all() -> list[Session]`、`cleanup(now: float, is_busy: Callable[[Session], bool] | None = None) -> int`（删除 `now - last_active > idle_s` 且非 busy 的会话，返回删除数）
 
 **测试场景：**
-- 认领 `C:\ws\srcpp.py` 后：`c:\ws\srcpp.py`、`C:\ws\src`、`C:\ws` 冲突；`C:\ws\other.py`、`C:\WS\srcpp.py.bak` 不冲突
+- 认领 `C:\ws\src\app.py` 后：`c:\ws\src\app.py`、`C:\ws\src`、`C:\ws` 冲突；`C:\ws\other.py`、`C:\WS\src\app.py.bak` 不冲突
 - 审计：`AuditLog(5)` 加 8 条，`recent()` 恰 5 条；`args` 长度 500、`result` 长度 1500
 - 会话：`SessionStore(7200)`，`get("A")`、`get("B")` 后 `cleanup(now+7201)` 返回 2 且 `all()==[]`；`get("C")` 后 `cleanup(now+100, is_busy=lambda s: False)` 返回 0；`cleanup(now+8000, is_busy=lambda s: True)` 返回 0
 - ContextVar：`bind_session("sess-1")` 后读到 `"sess-1"`，`reset` 后回 `"stateless"`
