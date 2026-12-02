@@ -1,0 +1,405 @@
+"""The ``gwb`` command line (design §5.11).
+
+main() is the console entry point.  Everything that runs without the
+server process lives here: init/config/doctor/password/url/status/stop
+plus the single-instance pid file.  ``serve``/``stdio`` become real in
+Task 24/27 and the Textual wizard (Task 28) replaces cmd_setup and the
+interactive branch of the no-argument entry.  A ``--code-mode-worker``
+first argument jumps straight into the Code Mode worker before any
+argument parsing: the frozen build re-execs itself that way
+(gwb.codemode.manager), and nothing else may touch stdio first.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+
+from gwb.auth import owner
+from gwb.config import (
+    JSON_KEYS,
+    Config,
+    ConfigError,
+    config_dir,
+    config_path,
+    load_config,
+    parse_config,
+    save_config,
+    set_config_value,
+)
+from gwb.constants import SHELLS
+from gwb.doctor import format_report, run_doctor
+from gwb.i18n import t
+from gwb.single_instance import clear_pid, is_pid_alive, read_pid, stop_process
+
+#: The single-instance record, next to config.json in the config dir.
+_PID_FILE = "server.pid"
+
+#: Hint printed with cli.no_config when stdin is not a TTY.
+_INIT_USAGE = (
+    "usage: gwb init [--workspace DIR] ... "
+    "[--connect local|tailscale|cloudflare|public] [--port N] "
+    "[--language en|zh] [--shell git-bash|powershell|cmd] [--yes]"
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point; returns the process exit code."""
+    args = list(sys.argv[1:]) if argv is None else list(argv)
+    if args and args[0] == "--code-mode-worker":
+        # Frozen worker re-exec (gwb.codemode.manager): the worker owns
+        # stdio from here on, so no other argument is even looked at.
+        from gwb.codemode import worker
+
+        worker.run()  # always SystemExits with the worker's exit code
+        return 0
+    parser = build_parser()
+    ns = parser.parse_args(args)
+    if not args:
+        return _no_arguments(parser)
+    return ns.func(ns)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The gwb argument parser (prog="gwb"), one subcommand per table row."""
+    parser = argparse.ArgumentParser(
+        prog="gwb",
+        description="gemini-win-bridge: Windows-native MCP bridge for Gemini.",
+    )
+    sub = parser.add_subparsers(dest="cmd", metavar="COMMAND")
+
+    p = sub.add_parser("init", help="write config.json and print registration steps")
+    p.add_argument("--workspace", action="append", metavar="DIR",
+                   help="workspace root (repeatable)")
+    p.add_argument("--connect", choices=("local", "tailscale", "cloudflare", "public"))
+    p.add_argument("--port", type=int, metavar="N")
+    p.add_argument("--language", choices=("en", "zh"))
+    p.add_argument("--shell", choices=SHELLS)
+    p.add_argument("--yes", action="store_true",
+                   help="overwrite an existing config.json without asking")
+    p.set_defaults(func=cmd_init)
+
+    p = sub.add_parser("config", help="show, locate or change config.json")
+    csub = p.add_subparsers(dest="config_cmd", metavar="ACTION", required=True)
+    csub.add_parser("show", help="print config.json").set_defaults(func=cmd_config)
+    csub.add_parser("path", help="print the config.json path").set_defaults(func=cmd_config)
+    ps = csub.add_parser("set", help="set one key=value pair")
+    ps.add_argument("pair", metavar="key=value")
+    ps.set_defaults(func=cmd_config)
+
+    p = sub.add_parser("doctor", help="run the health checks")
+    p.set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("password", help="generate or set the owner password")
+    p.add_argument("--set", dest="set_value", metavar="VALUE",
+                   help="use VALUE as the new owner password")
+    p.set_defaults(func=cmd_password)
+
+    p = sub.add_parser("url", help="print the MCP URL for the configured mode")
+    p.set_defaults(func=cmd_url)
+
+    p = sub.add_parser("status", help="report the running server")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("stop", help="stop the running server")
+    p.set_defaults(func=cmd_stop)
+
+    p = sub.add_parser("serve", help="start the MCP server (Task 24/27)")
+    p.add_argument("--port", type=int, metavar="N")
+    p.add_argument("--no-tunnel", action="store_true")
+    p.set_defaults(func=cmd_serve)
+
+    p = sub.add_parser("stdio", help="run the MCP server on stdio (Task 24)")
+    p.set_defaults(func=cmd_stdio)
+
+    p = sub.add_parser("setup", help="interactive setup wizard (Task 28)")
+    p.set_defaults(func=cmd_setup)
+
+    return parser
+
+
+def print_lang(msg: str, **kw) -> None:
+    """Print the catalog message *msg* in the configured language."""
+    print(t(msg, _lang(), **kw))
+
+
+def cmd_init(args) -> int:
+    """Write config.json from the arguments, then the registration steps."""
+    given = any(
+        (
+            args.workspace,
+            args.connect,
+            args.port is not None,
+            args.language,
+            args.shell,
+            args.yes,  # --yes means headless: never drop into the wizard
+        )
+    )
+    if not given and sys.stdin.isatty() and not config_path().is_file():
+        return cmd_setup(args)  # the wizard collects everything (Task 28)
+    if config_path().is_file() and not args.yes:
+        if not sys.stdin.isatty():
+            print_lang("cli.overwrite_prompt")
+            print_lang("cli.overwrite_aborted")
+            return 1
+        answer = input(f"{t('cli.overwrite_prompt', _lang())} [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            print_lang("cli.overwrite_aborted")
+            return 1
+    data: dict = {}
+    if args.workspace:
+        data["workspace"] = list(args.workspace)
+    if args.connect:
+        data["connect"] = args.connect
+    if args.port is not None:
+        data["listenPort"] = args.port
+    if args.language:
+        data["language"] = args.language
+    if args.shell:
+        data["shell"] = args.shell
+    try:
+        cfg = parse_config(data)
+    except ConfigError as e:
+        print(f"ConfigError: {e}")
+        return 1
+    save_config(cfg)
+    print_lang("init.done", path=str(config_path()))
+    token, created = owner.ensure_owner_token(config_dir())
+    if created:
+        # The one and only moment the plaintext exists (D5).
+        print_lang("init.password_once", token=token)
+    url, missing = _mcp_url(cfg)
+    if url is not None:
+        print(f"MCP URL: {url}")
+    else:
+        print_lang(missing)
+    print_lang("init.steps")
+    return 0
+
+
+def cmd_config(args) -> int:
+    """``config show`` / ``config path`` / ``config set key=value``."""
+    if args.config_cmd == "path":
+        print(config_path())
+        return 0
+    if args.config_cmd == "show":
+        try:
+            cfg = load_config()
+        except ConfigError as e:
+            print(f"ConfigError: {e}")
+            return 1
+        if cfg is None:
+            print_lang("cli.no_config")
+            return 1
+        print(json.dumps(cfg.to_json(), indent=2))
+        return 0
+    # config set
+    key, sep, value = args.pair.partition("=")
+    if not sep or key not in JSON_KEYS:
+        if sep:
+            print(f"unknown config key {key!r}")
+        else:
+            print(f"expected key=value, got {args.pair!r}")
+        print(f"valid keys: {_valid_keys()}")
+        return 1
+    try:
+        set_config_value(key, value)
+    except ConfigError as e:
+        print(f"ConfigError: {e}")
+        return 1
+    return 0
+
+
+def cmd_doctor(args) -> int:
+    """Run the health checks; 1 when any of them fails."""
+    try:
+        cfg = load_config()
+    except ConfigError as e:
+        print(f"ConfigError: {e}")
+        return 1
+    checks = run_doctor(cfg)
+    print(format_report(checks, (cfg or Config()).language))
+    return 0 if all(c.ok for c in checks) else 1
+
+
+def cmd_password(args) -> int:
+    """Rotate the owner password: generated, or ``--set VALUE``."""
+    token = args.set_value if args.set_value else owner.generate_token()
+    owner.save_owner_token(config_dir(), token)
+    print_lang("init.password_once", token=token)
+    return 0
+
+
+def cmd_url(args) -> int:
+    """Print the MCP URL for the configured connect mode."""
+    try:
+        cfg = load_config() or Config()
+    except ConfigError as e:
+        print(f"ConfigError: {e}")
+        return 1
+    url, missing = _mcp_url(cfg)
+    if url is None:
+        print_lang(missing)
+        return 1
+    print(url)
+    return 0
+
+
+def cmd_status(args) -> int:
+    """Report the running server from server.pid."""
+    info = read_pid(_pid_path())
+    pid = info.get("pid") if isinstance(info, dict) else None
+    if not isinstance(pid, int) or not is_pid_alive(pid):
+        print_lang("cli.not_running")
+        return 1
+    print(f"pid: {pid}")
+    print(f"port: {info.get('port')}")
+    print(f"connect: {info.get('connect')}")
+    if info.get("public_url"):
+        print(f"public_url: {info['public_url']}")
+    return 0
+
+
+def cmd_stop(args) -> int:
+    """Stop the running server tree, then clear server.pid."""
+    info = read_pid(_pid_path())
+    pid = info.get("pid") if isinstance(info, dict) else None
+    if not isinstance(pid, int) or not is_pid_alive(pid):
+        print_lang("cli.not_running")
+        return 1
+    if not stop_process(pid):
+        print(f"could not stop process {pid}")
+        return 1
+    if info.get("connect") == "tailscale":
+        # Best-effort funnel teardown: a hard-killed serve cannot run
+        # its own cleanup (§5.10).  Task 27 replaces this raw call
+        # with tunnels.funnel_off_for.
+        try:
+            subprocess.run(
+                ["tailscale", "funnel", "off"], capture_output=True, check=False
+            )
+        except OSError:
+            pass
+    clear_pid(_pid_path())
+    print_lang("cli.stopped")
+    return 0
+
+
+def cmd_serve(args) -> int:
+    """Placeholder: the HTTP transport arrives in Task 24/27."""
+    print("not implemented in this task")
+    return 1
+
+
+def cmd_stdio(args) -> int:
+    """Placeholder: the stdio transport arrives in Task 24."""
+    print("not implemented in this task")
+    return 1
+
+
+def cmd_setup(args) -> int:
+    """Placeholder: the Textual wizard arrives in Task 28."""
+    print("not implemented in this task")
+    return 1
+
+
+# --- Internal helpers --------------------------------------------------------
+
+
+def _no_arguments(parser: argparse.ArgumentParser) -> int:
+    """``gwb`` with no subcommand (§5.11).
+
+    TTY and no config → the setup wizard (Task 28).  Otherwise there
+    is nothing interactive to do: without a config the no-config hint
+    plus the init usage goes out with exit code 1; with a config the
+    plain help does.
+    """
+    try:
+        cfg = load_config()
+    except ConfigError:
+        cfg = None
+    if sys.stdin.isatty() and cfg is None:
+        return cmd_setup(None)
+    if cfg is None:
+        print_lang("cli.no_config")
+        print()
+        print(_INIT_USAGE)
+        return 1
+    parser.print_help()
+    return 0
+
+
+def _lang() -> str:
+    """The configured language, or the detected default without a config.
+
+    A config.json that exists but fails validation must not crash every
+    message lookup; the commands that care report the ConfigError
+    themselves.
+    """
+    try:
+        cfg = load_config()
+    except ConfigError:
+        cfg = None
+    return (cfg or Config()).language
+
+
+def _pid_path():
+    return config_dir() / _PID_FILE
+
+
+def _valid_keys() -> str:
+    return ", ".join(sorted(JSON_KEYS))
+
+
+def _mcp_url(cfg: Config) -> tuple[str | None, str | None]:
+    """``(url, hint)`` — exactly one of the two is set.
+
+    local/public come straight from the configuration; tailscale asks
+    the local daemon for its DNS name; cloudflare reuses the
+    public_url the running serve recorded in server.pid (a stopped
+    tunnel has no address at all — trycloudflare assigns a fresh one
+    every start).
+    """
+    if cfg.connect == "local":
+        return f"http://127.0.0.1:{cfg.listen_port}/mcp", None
+    if cfg.connect == "public":
+        if not cfg.public_base_url:
+            return None, "cli.no_config"
+        return f"{cfg.public_base_url.rstrip('/')}/mcp", None
+    if cfg.connect == "tailscale":
+        url = _tailscale_url()
+        if url:
+            return url, None
+        return None, "cli.url_tunnel_down"
+    info = read_pid(_pid_path()) or {}
+    base = info.get("public_url")
+    if not isinstance(base, str) or not base:
+        return None, "cli.url_not_serving"
+    if base.endswith("/mcp"):
+        return base, None
+    return f"{base.rstrip('/')}/mcp", None
+
+
+def _tailscale_url() -> str | None:
+    """The funnel URL from ``tailscale status --json`` (Self.DNSName)."""
+    try:
+        proc = subprocess.run(
+            ["tailscale", "status", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        name = json.loads(proc.stdout or "")["Self"]["DNSName"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+    if not isinstance(name, str) or not name:
+        return None
+    return f"https://{name.rstrip('.')}/mcp"

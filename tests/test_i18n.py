@@ -37,6 +37,8 @@ def test_all_placeholder_keys_format_cleanly():
         ("serve.all_ports_busy", {"start": 1, "end": 2}),
         ("serve.tunnel_url", {"url": "u"}),
         ("cli.already_running", {"pid": 42}),
+        ("init.done", {"path": "p"}),
+        ("init.password_once", {"token": "tok"}),
         ("tool.claimed", {"path": "p", "session": "s"}),
         ("tool.dangerous", {"reason": "r", "url": "u", "id": "i"}),
         ("tool.call_limit", {"limit": 64}),
