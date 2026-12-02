@@ -182,7 +182,7 @@ def _one(cmd: Cmd, ctx) -> list[Cmd]:
             return out(words, "runs a shell script file")
         elif head in ("powershell", "pwsh"):
             return _powershell(words, cmd, ctx)
-        elif head == "cmd":
+        elif head == "cmd" and any(w.text.lower() in ("/c", "/k") for w in words[1:]):
             return _cmd(words, cmd, ctx)
         elif head == "call" and cmd.shell == "cmd":
             words.pop(0)

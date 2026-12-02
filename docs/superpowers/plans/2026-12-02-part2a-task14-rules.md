@@ -150,7 +150,7 @@ def _git(argv: list[str]) -> Rule | None:
     if sub == "clean" and short_flag(rest, "f", "--force"):
         return Rule("git", "git clean -f deletes untracked files")
     if sub == "push" and any(a in ("-f", "--force", "--mirror", "--force-if-includes")
-                             or (a.startswith("+") and ":" in a) for a in rest):
+                             or a.startswith("+") for a in rest):
         return Rule("git", "git push --force rewrites remote history")
     if sub == "config":
         read = {"--get", "--get-all", "--get-regexp", "--get-urlmatch", "-l", "--list",
