@@ -171,6 +171,24 @@ async def test_static_rejections_spawn_nothing(fake, make):
     assert mgr.all() == []
 
 
+async def test_spawn_failure_leaves_no_ghost(fake, make, monkeypatch):
+    """A failing spawn removes the registered entry again.
+
+    The execution is registered *before* the spawn await (so parallel
+    starts see it); a spawn that raises OSError must undo that
+    registration or a dead start would block an execution slot forever.
+    """
+    async def boom(*args, **kwargs):
+        raise OSError("no interpreter")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", boom)
+    mgr = make()
+    with pytest.raises(ToolError, match="could not start the code worker"):
+        await mgr.start("s", "print(1)")
+    assert mgr.all() == []
+    assert mgr.running_count() == 0
+
+
 async def test_concurrency_limit(fake, make):
     mgr = make()
     for _ in range(6):
@@ -180,12 +198,42 @@ async def test_concurrency_limit(fake, make):
     assert mgr.running_count() == 6
 
 
+async def test_concurrency_limit_under_parallel_starts(fake, make):
+    """Eight *simultaneous* start() calls: exactly six spawn, two refused.
+
+    MCP servers answer requests concurrently, so the gate must hold
+    across in-flight spawns: each start() registers its execution
+    before awaiting the subprocess, and the synchronous stretch from
+    the gate check to that registration closes the race (Task 22b
+    review).  The parked ``slow`` tool keeps all six workers running
+    until they are cancelled — no timing dependence.
+    """
+    mgr = make()
+    results = await asyncio.gather(
+        *(mgr.start("s", "await tools.slow({})") for _ in range(8)),
+        return_exceptions=True,
+    )
+    started = [r for r in results if not isinstance(r, BaseException)]
+    refused = [r for r in results if isinstance(r, BaseException)]
+    assert len(started) == 6
+    assert len(refused) == 2
+    for r in refused:
+        assert isinstance(r, ToolError)
+        assert "execution limit (6)" in str(r)
+    assert mgr.running_count() == 6
+    for ex in started:
+        await mgr.cancel(ex)
+    assert mgr.running_count() == 0
+
+
 async def test_output_budget(fake, make):
     mgr = make(output_bytes=20000)
     ex = await mgr.start("s", 'while True:\n    print("x" * 2000)')
     await mgr.wait(ex, 10000)
     assert ex.status == "cancelled"
     assert "budget" in ex.error
+    # The message reports the *configured* budget, not a hardcoded size.
+    assert "(19 KB)" in ex.error
 
 
 async def test_timeout(fake, make):

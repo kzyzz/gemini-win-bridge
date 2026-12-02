@@ -99,6 +99,20 @@ class Execution:
     done: asyncio.Event = field(default_factory=asyncio.Event)
 
 
+def _human_bytes(n: int) -> str:
+    """A byte count in whole bytes/KB/MB — the budget as it is reported.
+
+    The default budget formats as ``10 MB``; a smaller override (the
+    tests use 20 000) reads as ``19 KB`` instead of a nonsensical
+    ``0 MB``.
+    """
+    if n >= 1024 * 1024:
+        return f"{n // (1024 * 1024)} MB"
+    if n >= 1024:
+        return f"{n // 1024} KB"
+    return f"{n} bytes"
+
+
 def _compact(blocks: list[dict]):
     """Blocks small enough for the protocol channel.
 
@@ -157,7 +171,13 @@ class ExecutionManager:
                 f"execution limit ({CODEMODE_MAX_CONCURRENT}) reached; "
                 "poll or cancel running executions"
             )
+        # Register *before* the spawn await: the gate above and this
+        # registration are synchronous relative to the event loop, so
+        # parallel start() calls see each other's in-flight spawns and
+        # the limit holds under concurrency (Task 22b review).  A spawn
+        # that raises removes the entry again — no ghost execution.
         ex = Execution("e-" + secrets.token_hex(3), session_id, code)
+        self._items[ex.id] = ex
         frozen = bool(getattr(sys, "frozen", False))
         argv = (
             [sys.executable, "--code-mode-worker"]
@@ -176,8 +196,8 @@ class ExecutionManager:
                 limit=self.output_bytes + _LINE_SLACK_BYTES,
             )
         except OSError as e:
+            del self._items[ex.id]
             raise ToolError(f"could not start the code worker: {e}")
-        self._items[ex.id] = ex
         try:
             ex.proc.stdin.write(
                 dump({"code": code, "tools": self.dispatcher.tool_names()}).encode("utf-8")
@@ -265,7 +285,10 @@ class ExecutionManager:
         ex.chars += nbytes
         if ex.chars > self.output_bytes:
             await self._finish(
-                ex, "cancelled", "output exceeds the 10 MB budget for this execution"
+                ex,
+                "cancelled",
+                f"output exceeds the output budget ({_human_bytes(self.output_bytes)})"
+                " for this execution",
             )
             return True
         return False
