@@ -74,6 +74,10 @@ class Validator:
             raise SnippetRejected(f"{type(node).__name__} is not allowed")
         if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.ctx, (ast.Store, ast.Del)):
             raise SnippetRejected("assignment to attributes or subscripts is not allowed")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)                 and node.func.attr in ("format", "format_map"):
+            raise SnippetRejected("str.format/format_map are not available; use f-strings")
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store) and node.id in INJECTED:
+            raise SnippetRejected(f"name {node.id!r} is reserved")
         if isinstance(node, ast.Attribute):
             self._attr(node)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
@@ -131,6 +135,7 @@ def load(line: str | bytes) -> dict:
 - [ ] 拒绝导入与动态执行：`import os`、`from json import loads`、`open("x")`、`eval("1")`、`exec("1")`、`compile("1","f","eval")`、`__import__("os")`、`getattr(x, "y")`、`globals()`、`vars()`、`locals()`、`input()`、`help`、`exit()`、`breakpoint()`、`dir()`、`super`、`object`、`memoryview`
 - [ ] 拒绝下划线：`x.__class__`、`x._private`、`json.__dict__`、`json.tool`、`tools.not_a_tool`、`tools.read_file`（不在 `tools` 元组时）、`type(1).mro()`（`mro` 是 `type` 的公开方法但不在 `PUBLIC_METHODS`，因为 `type` 不在 `_METHOD_TYPES`）
 - [ ] 拒绝 await 其他对象：`await asyncio.sleep(1)`、`await foo()`、`await tools.read_file`（非调用）
+- [ ] 拒绝格式串属性通道：`"{0.__class__}".format(x)`、`"{0}".format_map(x)`（静态层禁用 str.format 族，用 f-string）；拒绝注入名重绑：`tools = json` 后 `return tools`
 - [ ] 拒绝结构：`def f(): pass`、`lambda: 1`、`class X: pass`、`with open("x"): pass`、`x.y = 1`、`x[0] = 1`、`del x[0]`、`global x`、`yield 1`、`async with x: pass`、`async for i in x: pass`
 - [ ] 名字规则：`return undefined_name` 拒绝；`x = 1\nreturn x` 放行；`_x = 1\nreturn _x` 拒绝（下划线开头）；`except ValueError as e:\n    pass\nreturn e` 放行（`e` 被赋值）
 - [ ] 语法错误：`parse_snippet("def (")` 抛 `SyntaxError`；`parse_snippet("")` 抛 `IndentationError`（worker 转为错误结果）
