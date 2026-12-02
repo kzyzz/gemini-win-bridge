@@ -39,7 +39,7 @@ PS_DYNAMIC = {"invoke-expression", "iex", "clear-recyclebin", "start-process", "
               "invoke-command", "icm", "start-job", "sajb", "register-scheduledtask"}
 CMD_DELETE = {"del", "erase"}
 CMD_RMDIR = {"rmdir", "rd"}
-_DEVICE = re.compile(r"^(\\\\\.\\physicaldrive\d+|\\\\\.\\[a-z]:|/dev/(sd[a-z]|hd[a-z]|nvme|disk|mmcblk))", re.I)
+_DEVICE = re.compile(r"^(\\\\\.\\physicaldrive\d+|\\\\\.\\[a-z]:|\\\\\?\\physicaldrive\d+|\\\\\?\\[a-z]:|/\?/physicaldrive\d+|/\?/[a-z]:|\\\\\.\\com\d|/dev/(sd[a-z]|hd[a-z]|nvme|disk|mmcblk))", re.I)
 _GIT_VALUED = {"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"}
 _XARGS_VALUED = {"-I", "-n", "-P", "-d", "-E", "-s", "-L", "-a", "-o", "-S"}
 

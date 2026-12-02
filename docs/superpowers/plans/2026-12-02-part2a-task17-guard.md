@@ -122,11 +122,11 @@ class Approvals:
     def deny(self, approval_id: str) -> bool:
         return self._items.pop(approval_id, None) is not None
 
-    def consume(self, command: str, now: float | None = None) -> Approval | None:
+    def consume(self, command: str, session_id: str, now: float | None = None) -> Approval | None:
         now = time.time() if now is None else now
         self._purge(now)
         for key, approval in list(self._items.items()):
-            if approval.approved and approval.command == command:
+            if approval.approved and approval.command == command and approval.session_id == session_id:
                 del self._items[key]
                 return approval
         return None
@@ -160,7 +160,7 @@ class Approvals:
 
 **审批：`tests/test_approvals.py`**
 - [ ] `create` 返回的 id 为 12 位十六进制；`pending()` 含该条
-- [ ] `approve(id)` 后 `consume(同一命令)` 返回该条，再次 `consume` 返回 `None`（一次性）
+- [ ] `approve(id)` 后 `consume(同一命令, 同一会话)` 返回该条，再次 `consume` 返回 `None`（一次性）；`consume(同一命令, 另一会话)` 返回 `None`（会话隔离）
 - [ ] `consume("rm -rf x ")`（多一个空格）对 `create(..., "rm -rf x", ...)` 返回 `None`（精确相等）
 - [ ] 未批准的条目 `consume` 返回 `None`；`deny(id)` 后 `pending()` 不含
 - [ ] `create(now=0)`，`pending(now=301)` 为空，`consume(cmd, now=301)` 为 `None`
