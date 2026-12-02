@@ -110,7 +110,7 @@ gwb/
 | Code Mode | 单次执行最长 | 120 秒 |
 | Code Mode | 保留已完成 | 32 |
 | Code Mode | 执行日志 | 200 条，每条 2000 字符 |
-| Code Mode | 流式输出上限 | 10 MB |
+| Code Mode | 单次执行累积输出 | 10 MB（日志 + 返回值共享，超出则终止） |
 | 审批 | 有效期 / 同时待审批 | 5 分钟 / 64 |
 | 会话 | 闲置清理 | 2 小时 |
 | 命令解析 | 递归深度 / 花括号展开 | 4 层 / 64 |
@@ -120,15 +120,16 @@ gwb/
 
 子进程与主服务之间走 stdin/stdout 的 JSON 行协议：子进程内 `tools.<name>(args)` 向主服务发请求，主服务在**同一 dispatcher** 中以发起会话的身份执行，因此认领、白名单、黑名单、审计全部复用。子进程环境只有 `PATH` 与 `PYTHONIOENCODING=utf-8`。
 
-**通道纪律**：子进程的 stdout 只走协议，由 worker 直接写原始 fd 1；片段代码看不到这个 fd。worker 启动时把 `sys.stdout` 替换为一个只写 stderr 的文本流，`print` 重绑定为该流上的打印；traceback 与子进程自身诊断同样写 stderr。主服务把 stderr 按行读入执行日志（200 条 × 2000 字符，总量 10 MB 上限），作为结果的一部分返回。
+**通道纪律**：子进程的 stdout 只走协议，由 worker 直接写原始 fd 1；片段代码看不到这个 fd。worker 启动时把 `sys.stdout` 替换为一个只写 stderr 的文本流，`print` 重绑定为该流上的打印；traceback 与子进程自身诊断同样写 stderr。主服务把 stderr 按行读入执行日志（200 条 × 2000 字符）。**10 MB 是单次执行的单一共享预算**：主服务为该执行累积的字节数（截断后的日志行 + 片段返回值的序列化文本）之和达到 10 MB 时，终止该执行并以「输出超出上限」为结果，不继续累积。不存在第二个 10 MB 上限。
 
 否决方案 B（子进程作为 MCP 客户端连回本服务）：stdio 模式不可用、需绕 OAuth、会话归属混乱。
 
 ### 5.2 Code Mode 防护（两层）
 
 - **片段命名空间**（由 worker 预注入，片段里没有 `import`，拿不到其他名字）：`tools`（工具代理）、`json`（标准库 `json` 模块，仅片段命名空间可见）、`print`（写日志通道，见 5.1）、裁剪后的 `__builtins__`。
-- **AST 放行规则**（写入测试）：允许 `await tools.<工具名>({字面量})`、对 `tools`/`json`/字面量的调用、`return`、`if/for/while/try`、推导式、普通赋值与表达式；禁止 `import`、任何以 `__` 开头的名字或属性、下划线开头的属性访问、`open/eval/exec/compile/__import__/globals/locals/getattr/setattr/vars/input/breakpoint/help` 等名字、对 `json` 的属性访问仅限 `loads`/`dumps`、对 `tools` 的属性访问仅限已注册的工具名、对其他对象的属性访问仅限 str/list/dict/set/tuple/int/float/bytes 的公开方法。违反即拒绝，不启动子进程。
-- **裁剪 builtins**：子进程执行时注入受限 `__builtins__`（无 `open`、`__import__`、`input`、`breakpoint` 等，`print` 已重绑），第二层兜底。
+- **AST 放行规则**（写入测试）：允许 `await tools.<工具名>({字面量})`、对 `tools`/`json`/字面量的调用、`return`、`if/for/while/try`、推导式、普通赋值与表达式；禁止 `import`、任何以 `__` 开头的名字或属性、下划线开头的属性访问、对 `json` 的属性访问仅限 `loads`/`dumps`、对 `tools` 的属性访问仅限已注册的工具名、对其他对象的属性访问仅限 str/list/dict/set/tuple/int/float/bytes 的公开方法。违反即拒绝，不启动子进程。
+- **名字规则**：`Name` 处于读取位置时，当且仅当它是片段内先赋值的局部变量、预注入命名空间（`tools`/`json`/`print`）、或 builtins 白名单成员才放行；其余一律拒绝。因此 `open/eval/exec/compile/__import__/globals/locals/getattr/setattr/vars/input/breakpoint/help` 不需要单独列黑名单——不在白名单即被拒。
+- **builtins 白名单**（与名字规则一一对应，worker 注入的 `__builtins__` 恰为下列名字，测试逐一断言存在）：`abs`、`all`、`any`、`ascii`、`bin`、`bool`、`bytes`、`callable`、`chr`、`dict`、`divmod`、`enumerate`、`filter`、`float`、`format`、`frozenset`、`hex`、`int`、`isinstance`、`issubclass`、`iter`、`len`、`list`、`map`、`max`、`min`、`next`、`oct`、`ord`、`pow`、`range`、`repr`、`reversed`、`round`、`set`、`slice`、`sorted`、`str`、`sum`、`tuple`、`type`、`zip`。明确不在其中：`open`、`input`、`exec`、`eval`、`compile`、`__import__`、`globals`、`locals`、`vars`、`getattr`、`setattr`、`delattr`、`hasattr`、`breakpoint`、`help`、`exit`、`quit`、`memoryview`、`object`、`super`、`classmethod`、`staticmethod`、`property`、`print`（`print` 在片段命名空间里，不在 builtins 中）。
 
 ### 5.3 进程创建、等待与终止（W-01/W-02/W-03）
 
@@ -207,7 +208,7 @@ gwb/
 - 端口占用：从 `listenPort` 起向上最多尝试 10 个端口；10 个全占满则报错退出，列出尝试过的端口范围并提示用 `gwb config set listenPort=<n>` 更换。选中非默认端口时打印提示，不回写 `config.json`。
 - **隧道生命周期**（两种模式不同）：
   - cloudflare：`cloudflared` 是本服务的子进程，随服务退出（含 `stop`）一并终止。
-  - tailscale：`tailscale funnel --bg --yes <port>` 由 `tailscaled` 托管，本服务退出后 funnel 仍在，会留下指向死端口的公网入口。因此：`serve` 正常退出（Ctrl+C、`stop`）时执行 `tailscale funnel off`；`stop` 命令在终止服务进程后自行再执行一次 `tailscale funnel off` 兜底（因为 Windows 下强杀进程不会执行清理逻辑）。进程崩溃或被任务管理器直接结束的，funnel 会残留，下次 `serve` 启动时若检测到 funnel 仍在则复用同一端口或先 off 再按当前端口重新开启。
+  - tailscale：`tailscale funnel --bg --yes <port>` 由 `tailscaled` 托管，本服务退出后 funnel 仍在，会留下指向死端口的公网入口。因此：`serve` 正常退出（Ctrl+C、`stop`）时执行 `tailscale funnel off`；`stop` 命令在终止服务进程后自行再执行一次 `tailscale funnel off` 兜底（因为 Windows 下强杀进程不会执行清理逻辑）。进程崩溃或被任务管理器直接结束的，funnel 会残留；下次 `serve` 启动时若 `tailscale funnel status` 显示有存活的 funnel，**先执行 `tailscale funnel off`，再按本次选定的端口重新开启**（不复用旧 funnel，避免旧入口指向其他端口）。
 - 公网地址在隧道就绪后才确定（cloudflare 每次不同），因此 `serve` 的启动顺序为：选定端口 → 启动隧道并取得公网地址 → 组装应用（OAuth `issuer_url`/`resource_server_url`/allowed_hosts 以该地址填入）→ 监听。隧道在上游尚未监听的几百毫秒内返回 502，客户端重试即可。
 - allowed_hosts：localhost、127.0.0.1、::1 与公网主机名；allowed_origins：本机 http 源、`https://gemini.google.com`、公网源。
 
