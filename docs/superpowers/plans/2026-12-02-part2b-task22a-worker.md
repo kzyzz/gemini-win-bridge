@@ -17,8 +17,10 @@ import os
 import sys
 import traceback
 
+import builtins as _builtins
+
 from gwb.codemode.protocol import dump, load
-from gwb.codemode.sandbox import SAFE_BUILTINS, SnippetRejected, Validator, parse_snippet
+from gwb.codemode.sandbox import EXCEPTION_NAMES, SAFE_BUILTINS, SnippetRejected, Validator, parse_snippet
 from gwb.constants import CODEMODE_LOG_CHARS, CODEMODE_MAX_CALLS
 
 
@@ -46,7 +48,7 @@ def _send(obj: dict) -> None:
 def _print(*args, sep=" ", end="\n", file=None, flush=False) -> None:
     text = sep.join(str(a) for a in args) + end
     try:
-        line = sys._getframe(1).f_lineno - 1
+        line = sys._getframe(1).f_lineno
     except ValueError:
         line = None
     sys.stdout.write(f"[line {line}] {text}")
@@ -131,6 +133,7 @@ async def main() -> int:
     proxy = ToolProxy(header["tools"])
     ns = {"tools": proxy, "json": json, "print": _print, "__builtins__": SAFE_BUILTINS,
           "__name__": "__snippet__"}
+    ns.update({n: getattr(_builtins, n) for n in EXCEPTION_NAMES})
     exec(compile(tree, "<snippet>", "exec"), ns)
     reader = asyncio.create_task(_reader(proxy))
     try:
@@ -156,7 +159,7 @@ if __name__ == "__main__":
 
 ### 测试场景：`tests/test_worker.py`
 
-辅助 `run_worker(code, tools=("read_file", "write_file"), respond=None)`：用 `asyncio.create_subprocess_exec(sys.executable, "-m", "gwb.codemode.worker", stdin=PIPE, stdout=PIPE, stderr=PIPE, env={"PATH": os.environ["PATH"], "PYTHONIOENCODING": "utf-8"})` 启动；写启动头 `dump({"code": code, "tools": list(tools)})`；逐行读 stdout：遇到 `{"op":"call"}` 时调用 `respond(name, args)` 取得 `(ok, value_or_error)` 并写回；收集直到 `result`/`error`；`communicate()` 收尾；返回 `(last_msg, stderr_text, stdout_lines)`。`respond` 默认对任何工具返回 `(True, "hello")`。
+辅助 `run_worker(code, tools=("read_file", "write_file"), respond=None)`：用 `asyncio.create_subprocess_exec(sys.executable, "-m", "gwb.codemode.worker", stdin=PIPE, stdout=PIPE, stderr=PIPE, env={"PATH": os.environ["PATH"], "PYTHONIOENCODING": "utf-8", "SystemRoot": os.environ["SystemRoot"], "SystemDrive": os.environ.get("SystemDrive", "")})` 启动；写启动头 `dump({"code": code, "tools": list(tools)})`；逐行读 stdout：遇到 `{"op":"call"}` 时调用 `respond(name, args)` 取得 `(ok, value_or_error)` 并写回；收集直到 `result`/`error`；`communicate()` 收尾；返回 `(last_msg, stderr_text, stdout_lines)`。`respond` 默认对任何工具返回 `(True, "hello")`。
 
 - [ ] `t = await tools.read_file({"Path": "x"})\nprint(t)\nreturn t.upper()` → `last["op"] == "result"`，`value == "HELLO"`；stdout 恰 2 行（call、result），call 的 `args == {"Path": "x"}`、`id == 1`；stderr 含 `[line 2] hello`
 - [ ] `print(6*7)` → stderr 含 `[line 1] 42`；`last["op"] == "result"`，`value is None`
