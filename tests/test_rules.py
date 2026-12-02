@@ -37,6 +37,10 @@ def test_posix_reg_delete():
     assert r("git-bash", ["reg", "delete", "HKCU\\X", "/f"]) == "delete"
 
 
+def test_posix_forfiles_dynamic():
+    assert r("git-bash", ["forfiles", "/c", "cmd /c del /s x"]) == "dynamic"
+
+
 @pytest.mark.parametrize("argv", [
     ["git", "reset", "--hard", "HEAD~1"], ["git", "-C", "repo", "reset", "--hard"],
 ])
@@ -183,6 +187,7 @@ def test_powershell_categories():
     (["rmdir", "/s", "/q", "x"], "delete"), (["rd", "/S", "x"], "delete"),
     (["format", "D:"], "disk"), (["diskpart"], "disk"),
     (["shutdown", "/s", "/t", "0"], "power"), (["reg", "delete", "HKCU\\X"], "delete"),
+    (["forfiles", "/c", "cmd /c del /s x"], "dynamic"),
 ])
 def test_cmd_blocked(argv, cat):
     assert r("cmd", argv) == cat

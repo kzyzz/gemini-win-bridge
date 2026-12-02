@@ -123,9 +123,12 @@ def test_cmd_variables_unresolved():
     assert C("echo %CD% !VAR!") == [(["echo", "", ""], {}, None)]
     assert C("echo %CD%") == [(["echo", ""], {}, None)]
     assert C("%CD% x") == [(["", "x"], {}, None)]
+    assert C('"%CD%" x') == [(["", "x"], {}, None)]
     cmds = parser_cmd.parse("echo %CD% !VAR!", Ctx())
     assert cmds[0].argv[1].has_var
     assert cmds[0].argv[2].has_var
+    cmds = parser_cmd.parse('"%CD%" x', Ctx())
+    assert cmds[0].argv[0].has_var
 
 
 def test_cmd_set_assignment():
