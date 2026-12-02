@@ -1,0 +1,215 @@
+"""Handlers for ``run_command`` and ``manage_task`` (design §5.3, §5.6).
+
+``run_command`` is the only entrance to arbitrary shell execution, so
+it funnels every call through the dangerous-command gate first: safe
+commands run right away, a dangerous command in serve mode creates an
+approval for the owner at the ``/web`` page (a retry of the exact same
+command with ``Confirm=true`` consumes it exactly once), and in stdio
+mode — where no approval page exists — dangerous commands are never
+available at all.  Rejections are raised as :class:`ToolError` so the
+model sees ``isError=true`` and reacts (request approval, retry, or
+give up) instead of mistaking the text for a normal result.
+
+Started tasks belong to the caller's session; ``manage_task`` follows
+up on them (list, status, send_input, kill) under the same session
+binding, so one session can never see or touch another's tasks.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+
+from gwb.commands import runner
+from gwb.commands.tasks import Task
+from gwb.commands.terminate import has_console, terminate_tree
+from gwb.constants import TASK_FIELD_CHARS, WAIT_MS_DEFAULT, WAIT_MS_MAX, WAIT_MS_MIN
+from gwb.context import AppContext
+from gwb.i18n import t
+from gwb.security.guard import check_command
+from gwb.tools.dispatcher import Handler, ToolError, opt_bool, opt_int, req, text
+
+#: Hint attached to the JSON of a task that is still running.
+_HINT = "still running; call manage_task with Action=status"
+#: Bounded time (ms) the kill path gives the drain coroutine to record
+#: the final ``"killed"`` status before the task JSON is built.
+_KILL_DRAIN_MS = 5000
+#: manage_task's accepted actions, in error-message order.
+_ACTIONS = ("list", "status", "send_input", "kill")
+
+
+def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | None:
+    """The rejection text for *command*, or ``None`` when it may run.
+
+    Safe commands pass.  A dangerous command is rejected outright in
+    stdio mode (``ctx.dangerous_ok`` is False there — no approval page
+    exists, so it can never become runnable).  In serve mode,
+    ``Confirm=True`` consumes an approved approval for this exact
+    command in this session exactly once; without one the retry is
+    rejected with instructions to request a fresh approval.  Any other
+    dangerous call creates a new approval and is rejected with its id
+    and the ``/web`` address, so the owner can approve and the model
+    can retry with ``Confirm=true``.
+    """
+    verdict = check_command(command, ctx.config.shell)
+    if verdict.allowed:
+        return None
+    if not ctx.dangerous_ok:
+        return t("tool.no_approval", ctx.lang)
+    if confirm:
+        if ctx.approvals.consume(command, sid) is None:
+            return (
+                "No valid approval for this exact command. "
+                "Run it again without Confirm to request a new approval."
+            )
+        return None
+    approval = ctx.approvals.create(
+        sid, command, f"{verdict.category}: {verdict.reason}"
+    )
+    return t(
+        "tool.dangerous",
+        ctx.lang,
+        reason=verdict.reason,
+        url=ctx.web_base,
+        id=approval.id,
+    )
+
+
+def _cwd(ctx: AppContext) -> str:
+    """The first workspace root that exists on this machine.
+
+    The command tools refuse to spawn anything when every configured
+    root is gone — a phantom working directory would only mislead.
+    """
+    for root in ctx.config.workspace:
+        if os.path.isdir(root):
+            return root
+    raise ToolError("no workspace root exists")
+
+
+def _task_json(task: Task) -> str:
+    """One task as JSON text; a task that has not finished carries the hint."""
+    data = {
+        "taskId": task.id,
+        "status": task.status,
+        "exitCode": task.exit_code,
+        "output": task.output,
+        "truncated": task.truncated,
+        "daemon": task.daemon,
+    }
+    if task.finished is None:
+        data["hint"] = _HINT
+    return json.dumps(data, ensure_ascii=False)
+
+
+def _required(args: dict, key: str) -> str:
+    """*key* as a required, non-empty string."""
+    value = req(args, key)
+    if not value:
+        raise ToolError(f"{key} is required")
+    return value
+
+
+def _task_of(ctx: AppContext, sid: str, task_id: str) -> Task:
+    """The task *task_id* of session *sid*.
+
+    The lookup goes through the caller's own registry, so a task of
+    another session is indistinguishable from one that never existed.
+    """
+    task = ctx.session().tasks.get(task_id)
+    if task is None or task.session_id != sid:
+        raise ToolError("unknown taskId")
+    return task
+
+
+def _list_json(ctx: AppContext) -> str:
+    """The session's whole task table: running first, newest start first."""
+    tasks = ctx.session().tasks.all()
+    running = sorted(
+        (task for task in tasks if task.status == "running"),
+        key=lambda task: task.started,
+        reverse=True,
+    )
+    finished = sorted(
+        (task for task in tasks if task.status != "running"),
+        key=lambda task: task.started,
+        reverse=True,
+    )
+    return json.dumps(
+        [
+            {
+                "taskId": task.id,
+                "status": task.status,
+                "daemon": task.daemon,
+                "summary": task.summary,
+                "command": task.command[:TASK_FIELD_CHARS],
+            }
+            for task in running + finished
+        ],
+        ensure_ascii=False,
+    )
+
+
+async def _run_command(ctx: AppContext, args: dict) -> list[dict]:
+    command = _required(args, "CommandLine")
+    summary = _required(args, "toolSummary")[:TASK_FIELD_CHARS]
+    wait_ms = opt_int(args, "WaitMsBeforeAsync", WAIT_MS_DEFAULT)
+    is_daemon = opt_bool(args, "IsDaemon", False)
+    confirm = opt_bool(args, "Confirm", False)
+    sid = ctx.session().id
+    denied = _authorize(ctx, command, confirm, sid)
+    if denied is not None:
+        # An error return, not a normal result: the dispatcher turns
+        # this into isError=true so the model reacts to the rejection.
+        raise ToolError(denied)
+    shell = ctx.config.shell
+    if runner.resolve_shell(shell) is None:
+        raise ToolError(f"shell {shell} is not installed")
+    wait_ms = max(WAIT_MS_MIN, min(WAIT_MS_MAX, wait_ms))
+    task = await runner.start(
+        ctx.session().tasks, sid, command, shell, is_daemon, _cwd(ctx), summary
+    )
+    if is_daemon:
+        # Daemons are never waited for; they outlive this call by design.
+        return [text(_task_json(task))]
+    await runner.wait(task, wait_ms)
+    return [text(_task_json(task))]
+
+
+async def _manage_task(ctx: AppContext, args: dict) -> list[dict]:
+    action = req(args, "Action")
+    if action not in _ACTIONS:
+        raise ToolError(f"Action must be one of {list(_ACTIONS)}, got {action!r}")
+    sid = ctx.session().id
+    if action == "list":
+        return [text(_list_json(ctx))]
+    task = _task_of(ctx, sid, req(args, "TaskId"))
+    if action == "status":
+        if task.status == "running":
+            await runner.wait(task, ctx.config.hold_ms)
+        return [text(_task_json(task))]
+    if task.status != "running":
+        raise ToolError("task is not running")
+    if action == "send_input":
+        runner.send_input(task, req(args, "Input"))
+        return [text(json.dumps({"ok": True}))]
+    # kill: mark first so the drain records "killed" whatever happens,
+    # then take the whole tree down (graceful event only when the task
+    # shares a console with us; the job covers MSYS grandchildren that
+    # taskkill cannot see).
+    task.killed = True
+    await terminate_tree(
+        task.proc, can_signal=not task.daemon and has_console(), job=task.job
+    )
+    # Give the drain a last bounded moment to observe the exit, so the
+    # JSON below says "killed" rather than a stale "running".
+    await runner.wait(task, _KILL_DRAIN_MS)
+    return [text(_task_json(task))]
+
+
+def handlers() -> dict[str, Handler]:
+    """The command tool handlers, keyed by tool name."""
+    return {
+        "run_command": _run_command,
+        "manage_task": _manage_task,
+    }

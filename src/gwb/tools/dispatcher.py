@@ -175,12 +175,13 @@ class Dispatcher:
 # parameter readers), so they can only be imported once everything above
 # is defined.  HANDLERS therefore sits at the very end of the file, and
 # importers should import ``gwb.tools.dispatcher`` first — which every
-# consumer (Task 20's server assembly, the tests) does.  Task 19 adds
-# command_tools and Task 22 codemode_tools to this merge.
-from gwb.tools import file_tools, info_tools, search_tools  # noqa: E402
+# consumer (Task 20's server assembly, the tests) does.  Task 19's
+# command_tools is merged here; Task 22 adds codemode_tools the same way.
+from gwb.tools import command_tools, file_tools, info_tools, search_tools  # noqa: E402
 
 HANDLERS: dict[str, Handler] = {
     **file_tools.handlers(),
     **search_tools.handlers(),
+    **command_tools.handlers(),
     **info_tools.handlers(),
 }

@@ -12,6 +12,7 @@ then a last-resort kill of the process itself.
 from __future__ import annotations
 
 import asyncio
+import ctypes
 import sys
 
 from gwb.commands.signals import hard_kill, send_graceful
@@ -22,6 +23,24 @@ _GRACEFUL_TIMEOUT_S = 3
 _JOB_TIMEOUT_S = 3
 #: Seconds to wait for the process to be reaped at the end.
 _FINAL_TIMEOUT_S = 5
+
+
+def has_console() -> bool:
+    """Whether this gwb process owns a console window.
+
+    Windows: a real console window handle from ``GetConsoleWindow`` —
+    redirected standard handles do not count, and any failure means
+    "no console".  Other platforms fall back to stderr being a tty.
+    The kill path needs this because the graceful CTRL_BREAK stop only
+    reaches children that share our console (design §5.3); a gwb
+    without a console must skip straight to the hard tree kill.
+    """
+    if sys.platform != "win32":
+        return bool(sys.stderr.isatty())
+    try:
+        return ctypes.windll.kernel32.GetConsoleWindow() != 0
+    except Exception:
+        return False
 
 
 async def terminate_tree(proc, *, can_signal: bool, job=None) -> None:

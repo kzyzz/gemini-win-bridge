@@ -72,6 +72,14 @@ class TaskRegistry:
         """All tasks still in the ``"running"`` state."""
         return [t for t in self._tasks.values() if t.status == "running"]
 
+    def all(self) -> list[Task]:
+        """Every retained task: the running ones plus recent finished ones.
+
+        ``manage_task list`` shows the whole table, so the registry
+        needs this alongside :meth:`running`.
+        """
+        return list(self._tasks.values())
+
     def finish(self, task: Task) -> None:
         """Record that *task* completed and prune old finished tasks.
 

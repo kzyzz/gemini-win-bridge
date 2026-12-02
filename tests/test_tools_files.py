@@ -315,6 +315,8 @@ def test_tool_names_follow_registration_order(ctx):
         "list_dir",
         "grep_search",
         "find_by_name",
+        "run_command",
+        "manage_task",
         "server_info",
     ]
 

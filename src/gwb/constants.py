@@ -46,6 +46,8 @@ FIND_MAX_HITS = 100
 # --- Command execution ----------------------------------------------------
 CMD_OUTPUT_MAX_BYTES = 10240
 TASKS_KEEP = 20
+# Task listings: characters kept of a task's summary and command.
+TASK_FIELD_CHARS = 200
 
 # --- Audit log -------------------------------------------------------------
 AUDIT_MAX = 200
