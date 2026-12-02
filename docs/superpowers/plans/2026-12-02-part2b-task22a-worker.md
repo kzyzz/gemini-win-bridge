@@ -163,7 +163,9 @@ if __name__ == "__main__":
 
 - [ ] `t = await tools.read_file({"Path": "x"})\nprint(t)\nreturn t.upper()` → `last["op"] == "result"`，`value == "HELLO"`；stdout 恰 2 行（call、result），call 的 `args == {"Path": "x"}`、`id == 1`；stderr 含 `[line 2] hello`
 - [ ] `print(6*7)` → stderr 含 `[line 1] 42`；`last["op"] == "result"`，`value is None`
-- [ ] 并发：`r = await asyncio.gather(tools.read_file({"Path": "a"}), tools.write_file({"Path": "b"}))\nreturn len(r)` → 两行 call（id 1、2，按发送顺序），`value == 2`
+- [ ] 顺序多调用：`a = await tools.read_file({"Path": "a"})
+b = await tools.write_file({"Path": "b"})
+return a + b` → 两行 call（id 1、2），`value == "hellohello"`（沙箱不放行 asyncio，故不支持 gather 并发；已知限制见 Task 30）
 - [ ] kwargs 形式：`await tools.read_file(Path="x")` → call 的 `args == {"Path": "x"}`
 - [ ] 错误传递：`respond` 返回 `(False, "outside workspace")`；`try:\n    await tools.read_file({})\nexcept RuntimeError as e:\n    print(str(e))\nreturn "handled"` → stderr 含 `outside workspace`，`value == "handled"`
 - [ ] 通道纪律：`print("x" * 3000)\n1 / 0` → stdout 仅 1 行且为 `error`，`text` 含 `ZeroDivisionError`；stderr 含 `Traceback`（协议未被 print/traceback 污染）
@@ -171,9 +173,9 @@ if __name__ == "__main__":
 - [ ] 二次校验：`import os` → 仅 1 行 `error` 含 `safety check`；`def f(): pass` 同样被拒
 - [ ] 语法错误：`def (` → `error` 含 `syntax error`
 - [ ] 命名空间：`return print` → `result`（`print` 在命名空间中，不可序列化时回退为 repr）；`return sys` → 被 `safety check` 拒绝；`return json.dumps([1])` → `value == "[1]"`
-- [ ] 环境隔离：手动启动 worker 时传 `env={"PATH": "", "PYTHONIOENCODING": "utf-8"}`，`print("ok")` 仍正常 → 证明 worker 不依赖其他环境变量
+- [ ] 环境隔离：手动启动 worker 时传 `env={"PATH": "", "PYTHONIOENCODING": "utf-8", "SystemRoot": os.environ["SystemRoot"], "SystemDrive": os.environ.get("SystemDrive", "")}`，`print("ok")` 仍正常 → 证明 worker 除系统目录外不依赖其他环境变量
 - [ ] 损坏的启动头：stdin 写 `not json\n` → 退出码 2
 
-**实现要点：** `_send` 直接写 fd 1；除 `_send` 外，worker 中任何地方不得写 `sys.__stdout__` 以外的 stdout；`sys.stdout` 在 `main()` 第一行就被替换。`print` 的行号来自 `f_lineno - 1`（包装函数占第 1 行）。
+**实现要点：** `_send` 直接写 fd 1；除 `_send` 外，worker 中任何地方不得写 `sys.__stdout__` 以外的 stdout；`sys.stdout` 在 `main()` 第一行就被替换。`print` 的行号来自 `f_lineno`（`parse_snippet` 已把行号还原为片段原始行号）。
 
 **验收：** `uv run pytest tests/test_worker.py -q` 全绿。提交 `feat: Code Mode worker with stdout protocol and stderr-only logging`。
