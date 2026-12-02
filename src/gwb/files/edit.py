@@ -58,7 +58,7 @@ def edit_file(
     if n > 1 and not replace_all:
         raise PathError(
             f"Target matches {n} times; "
-            f"add surrounding context or set ReplaceAll=true"
+            "add surrounding context or set ReplaceAll=true"
         )
     out = norm.replace(t, r) if replace_all else norm.replace(t, r, 1)
     if crlf:
