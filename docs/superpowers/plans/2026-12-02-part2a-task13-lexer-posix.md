@@ -319,6 +319,7 @@ def lex(s: str, env: dict | None = None) -> list[Tok]:
                 i += len(m.group(0))
             if op in ("<<", "<<-"):
                 delim, i = _heredoc_delim(s, i)
+                toks.append(Tok("word", delim))
                 heredocs.append((delim, op == "<<-"))
             if op == "\n" and heredocs:
                 i = _skip_heredocs(s, i, heredocs)
