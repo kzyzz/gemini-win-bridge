@@ -1,0 +1,578 @@
+"""The owner web console: server-rendered pages and their routes (Task 25).
+
+Everything here is deliberately plain: one HTML layout, tables for the
+pending approvals / running tasks / recent activity, forms that post
+back to fixed paths, no JavaScript, no external resources (the CSP
+allows only inline styles).  Login is a single password checked against
+the PBKDF2 hash from auth.json; the session is an HMAC-signed cookie
+(:mod:`gwb.web.cookies`) and every state-changing form must echo the
+CSRF token that the login handed out.  Wrong passwords are throttled
+per client address (:mod:`gwb.web.throttle`).
+
+This transport is owner-facing only: it never appears in stdio mode,
+and the MCP endpoint does not share its cookies.
+"""
+
+from __future__ import annotations
+
+import html
+import time
+from typing import Any
+
+from starlette.requests import Request
+from starlette.responses import (
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+)
+from starlette.routing import Route
+
+from gwb.auth.owner import verify_token
+from gwb.commands.tasks import Task
+from gwb.commands.terminate import has_console, terminate_tree
+from gwb.config import Config
+from gwb.constants import APPROVAL_TTL_S
+from gwb.context import AppContext
+from gwb.i18n import t
+from gwb.security.approvals import Approval
+from gwb.web.cookies import (
+    CSRF_COOKIE,
+    OWNER_COOKIE,
+    OWNER_MAX_AGE,
+    cookie_header,
+    make_csrf_token,
+    make_owner_cookie,
+    new_csrf_secret,
+    verify_csrf_token,
+    verify_owner_cookie,
+)
+from gwb.web.throttle import LoginThrottle
+
+#: How many audit entries the home page shows.
+_AUDIT_RECENT = 50
+#: Characters kept of a task's command in the running table.
+_TASK_CMD_CHARS = 120
+#: The security header set every /web response carries (§5.9).
+_SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+}
+
+
+def escape(s: Any) -> str:
+    """HTML-escape *s* (quotes included), so command text can never break out."""
+    return html.escape(str(s), quote=True)
+
+
+def layout(title: str, body: str, lang: str) -> str:
+    """The one page frame: doctype, charset, viewport, noindex, inline style.
+
+    The style block is intentionally small — system fonts, wrapped
+    ``pre`` for long commands, plain table borders and buttons — and is
+    the only CSS the console may ever load.
+    """
+    return (
+        "<!doctype html>\n"
+        f'<html lang="{escape(lang)}">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        '<meta name="robots" content="noindex">\n'
+        f"<title>{escape(title)}</title>\n"
+        "<style>\n"
+        ":root{color-scheme:light dark}\n"
+        "body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;"
+        "max-width:60em;margin:0 auto;padding:0 1rem;line-height:1.4}\n"
+        "table{border-collapse:collapse;width:100%}\n"
+        "th,td{border:1px solid #8884;padding:.25rem .5rem;"
+        "text-align:left;vertical-align:top}\n"
+        "pre{white-space:pre-wrap;word-break:break-all;margin:0}\n"
+        "form{display:inline-block;margin:0 .25rem .25rem 0}\n"
+        "button{cursor:pointer}\n"
+        ".msg{color:#c00}\n"
+        ".muted{color:#888}\n"
+        "</style>\n"
+        "</head>\n"
+        f"<body>\n{body}</body>\n</html>\n"
+    )
+
+
+def _paras(messages, lang: str) -> str:
+    """The *messages* (``(key, kwargs)`` pairs) as error paragraphs.
+
+    Each paragraph carries its key in ``data-i18n`` so tests and future
+    tooling can address the message kind, while the text itself is the
+    localized, escaped rendering.
+    """
+    out = []
+    for key, kw in messages:
+        out.append(
+            f'<p class="msg" data-i18n="{escape(key)}">'
+            f"{escape(t(key, lang, **kw))}</p>"
+        )
+    return "\n".join(out)
+
+
+def _title_h1(lang: str) -> str:
+    return f"<h1>{escape(t('web.title', lang))}</h1>"
+
+
+def render_login(
+    msg: list[tuple[str, dict]] | None,
+    next_url: str,
+    csrf: str | None,
+    lang: str,
+    *,
+    locked: bool = False,
+) -> str:
+    """The login page.
+
+    *msg* renders zero or more message paragraphs (bad password,
+    throttle countdown).  While *locked* there is no password field at
+    all — a locked-out client is not even offered the form.  *csrf* is
+    unused on the login form itself (no session exists yet) and only
+    reserved for symmetry with the other forms.
+    """
+    parts = [_title_h1(lang), f"<h2>{escape(t('web.login_title', lang))}</h2>"]
+    if msg:
+        parts.append(_paras(msg, lang))
+    if not locked:
+        parts.append(
+            '<form method="post" action="/web/login">\n'
+            f'<input type="hidden" name="next" value="{escape(next_url)}">\n'
+            f'<label for="password">{escape(t("web.login_password", lang))}</label>\n'
+            '<input type="password" id="password" name="password" autocomplete="current-password">\n'
+            f'<button type="submit">{escape(t("web.login_title", lang))}</button>\n'
+            "</form>"
+        )
+    return layout(t("web.login_title", lang), "\n".join(parts), lang)
+
+
+def _post_form(action: str, hidden: dict[str, str], label: str, **attrs: str) -> str:
+    fields = "".join(
+        f'<input type="hidden" name="{escape(k)}" value="{escape(v)}">'
+        for k, v in hidden.items()
+    )
+    attr_s = "".join(f' {escape(k)}="{escape(v)}"' for k, v in attrs.items())
+    return (
+        f'<form method="post" action="{escape(action)}">{fields}'
+        f"<button type=\"submit\"{attr_s}>{escape(label)}</button></form>"
+    )
+
+
+def render_home(
+    pending: list[Approval],
+    tasks: list[tuple[str, Task]],
+    audit: list[dict],
+    csrf: str,
+    lang: str,
+    now: float,
+) -> str:
+    """The console home: pending approvals, running tasks, recent activity.
+
+    Every value is escaped; commands render inside ``<pre>`` so their
+    shape survives; every form posts back with the *csrf* token and the
+    row's id in hidden fields.
+    """
+    parts = [_title_h1(lang)]
+    parts.append(
+        _post_form(
+            "/web/logout",
+            {"csrf_token": csrf},
+            t("web.logout", lang),
+        )
+    )
+
+    # --- pending approvals ---------------------------------------------------
+    parts.append(f"<h2>{escape(t('web.pending', lang))}</h2>")
+    if pending:
+        rows = [
+            "<tr>"
+            "<th>ID</th>"
+            f"<th>{escape(t('web.session_col', lang))}</th>"
+            f"<th>{escape(t('web.command', lang))}</th>"
+            f"<th>{escape(t('web.reason', lang))}</th>"
+            "<th>s</th>"
+            "<th></th>"
+            "</tr>"
+        ]
+        for approval in pending:
+            left = max(0, int(approval.created + APPROVAL_TTL_S - now))
+            rows.append(
+                "<tr>"
+                f"<td>{escape(approval.id[:8])}</td>"
+                f"<td>{escape(approval.session_id)}</td>"
+                f"<td><pre>{escape(approval.command)}</pre></td>"
+                f"<td>{escape(approval.reason)}</td>"
+                f"<td>{escape(t('web.remaining', lang, n=left))}</td>"
+                "<td>"
+                + _post_form(
+                    "/web/approve",
+                    {"approval_id": approval.id, "csrf_token": csrf},
+                    t("web.approve", lang),
+                )
+                + _post_form(
+                    "/web/deny",
+                    {"approval_id": approval.id, "csrf_token": csrf},
+                    t("web.deny", lang),
+                )
+                + "</td>"
+                "</tr>"
+            )
+        parts.append("<table>" + "".join(rows) + "</table>")
+    else:
+        parts.append(
+            f'<p class="muted" data-i18n="web.no_pending">'
+            f"{escape(t('web.no_pending', lang))}</p>"
+        )
+
+    # --- running tasks ---------------------------------------------------------
+    parts.append(f"<h2>{escape(t('web.running', lang))}</h2>")
+    if tasks:
+        rows = [
+            "<tr>"
+            "<th>ID</th>"
+            f"<th>{escape(t('web.session_col', lang))}</th>"
+            f"<th>{escape(t('web.command', lang))}</th>"
+            "<th>s</th>"
+            "<th></th>"
+            "</tr>"
+        ]
+        for session_id, task in tasks:
+            command = (task.summary or task.command)[:_TASK_CMD_CHARS]
+            age = max(0, int(now - task.started))
+            rows.append(
+                "<tr>"
+                f"<td>{escape(task.id)}</td>"
+                f"<td>{escape(session_id)}</td>"
+                f"<td><pre>{escape(command)}</pre></td>"
+                f"<td>{age} s</td>"
+                "<td>"
+                + _post_form(
+                    "/web/kill",
+                    {"task_id": task.id, "csrf_token": csrf},
+                    t("web.kill", lang),
+                    title=t("web.confirm_kill", lang),
+                )
+                + "</td>"
+                "</tr>"
+            )
+        parts.append("<table>" + "".join(rows) + "</table>")
+    else:
+        parts.append(
+            f'<p class="muted" data-i18n="web.no_running">'
+            f"{escape(t('web.no_running', lang))}</p>"
+        )
+
+    # --- recent activity ---------------------------------------------------------
+    parts.append(f"<h2>{escape(t('web.activity', lang))}</h2>")
+    if audit:
+        rows = [
+            "<tr>"
+            f"<th>{escape(t('web.time_col', lang))}</th>"
+            f"<th>{escape(t('web.session_col', lang))}</th>"
+            f"<th>{escape(t('web.tool_col', lang))}</th>"
+            f"<th>{escape(t('web.status_col', lang))}</th>"
+            "</tr>"
+        ]
+        for entry in audit:
+            stamp = time.strftime("%H:%M:%S", time.localtime(entry["ts"]))
+            rows.append(
+                "<tr>"
+                f"<td>{escape(stamp)}</td>"
+                f"<td>{escape(entry['session'])}</td>"
+                f"<td>{escape(entry['tool'])}</td>"
+                f"<td>{'ok' if entry['ok'] else 'ERR'}</td>"
+                "</tr>"
+            )
+        parts.append("<table>" + "".join(rows) + "</table>")
+    else:
+        parts.append(
+            f'<p class="muted" data-i18n="web.no_activity">'
+            f"{escape(t('web.no_activity', lang))}</p>"
+        )
+    return layout(t("web.title", lang), "\n".join(parts), lang)
+
+
+def no_password_page(lang: str) -> str:
+    """The page every /web URL shows while no owner password exists."""
+    body = "\n".join(
+        (
+            _title_h1(lang),
+            f'<p class="msg" data-i18n="web.no_password_yet">'
+            f"{escape(t('web.no_password_yet', lang))}</p>",
+            "<p><code>gwb password</code></p>",
+        )
+    )
+    return layout(t("web.title", lang), body, lang)
+
+
+def web_routes(
+    ctx: AppContext,
+    cfg: Config,
+    *,
+    owner_hash: str | None,
+    csrf_secret: bytes | None = None,
+    throttle: LoginThrottle | None = None,
+) -> list[Route]:
+    """The ``/web`` routes for *ctx*/*cfg*.
+
+    *owner_hash* is the PBKDF2 hash from auth.json, read by the caller
+    (``cli.cmd_serve``); ``None`` means no password is configured and
+    every page degrades to the ``web.no_password_yet`` notice with the
+    ``gwb password`` hint — there is no login to offer.  *csrf_secret*
+    defaults to a fresh :func:`new_csrf_secret` when the caller does
+    not pass one; *throttle* defaults to a fresh :class:`LoginThrottle`.
+    """
+    if csrf_secret is None:
+        csrf_secret = new_csrf_secret()
+    throttle = throttle if throttle is not None else LoginThrottle()
+    lang = cfg.language
+    # Only the HTTPS-tunneled modes may mark the cookies Secure; plain
+    # local mode serves http://127.0.0.1, where Secure would drop them.
+    secure = cfg.connect in ("tailscale", "cloudflare", "public")
+
+    def _headers() -> dict[str, str]:
+        return dict(_SECURITY_HEADERS)
+
+    def _redirect(target: str) -> RedirectResponse:
+        return RedirectResponse(target, status_code=303, headers=_headers())
+
+    def _set_cookie(resp, name: str, value: str, max_age: int, *, delete: bool = False):
+        resp.raw_headers.append(
+            (
+                b"set-cookie",
+                cookie_header(name, value, max_age, secure=secure, delete=delete).encode(
+                    "latin-1"
+                ),
+            )
+        )
+        return resp
+
+    def _safe_next(value: Any) -> str:
+        """*value* when it is a relative /web path, else ``/web``.
+
+        Anything else — absolute URLs, scheme-relative, foreign paths —
+        would turn the login redirect into an open redirect.
+        """
+        if isinstance(value, str) and value.startswith("/web"):
+            return value
+        return "/web"
+
+    def _client_key(request: Request) -> str:
+        return request.client.host if request.client else "unknown"
+
+    def require_owner(request: Request) -> RedirectResponse | None:
+        """A login redirect when the owner cookie is missing or stale.
+
+        ``None`` means the request may proceed.  With no password
+        configured there is nothing to verify and nobody can ever be
+        logged in, so the redirect (to the notice page) always applies.
+        Only a GET carries ``next`` — a POST target has no page to land
+        on after logging in, so it just returns to the console home.
+        """
+        if owner_hash is None or not verify_owner_cookie(
+            request.cookies.get(OWNER_COOKIE), owner_hash
+        ):
+            if request.method == "GET":
+                return _redirect(f"/web/login?next={request.url.path}")
+            return _redirect("/web/login")
+        return None
+
+    def check_csrf(request: Request, form: Any, secret: bytes) -> PlainTextResponse | None:
+        """A 403 response unless the form token and cookie agree and verify.
+
+        Requiring both to be present, equal and correctly signed under
+        the process secret means a form posted from another origin can
+        neither reuse a guessed token nor ride on the cookie alone.
+        """
+        token = form.get("csrf_token")
+        cookie = request.cookies.get(CSRF_COOKIE)
+        if (
+            isinstance(token, str)
+            and token
+            and token == cookie
+            and verify_csrf_token(token, secret)
+        ):
+            return None
+        return PlainTextResponse(
+            t("web.bad_csrf", lang), status_code=403, headers=_headers()
+        )
+
+    def _not_found() -> PlainTextResponse:
+        return PlainTextResponse(
+            t("web.not_found", lang), status_code=404, headers=_headers()
+        )
+
+    def _throttled_login(messages: list[tuple[str, dict]], next_url: str, status: int):
+        """The login page while the client address is locked out."""
+        return HTMLResponse(
+            render_login(messages, next_url, None, lang, locked=True),
+            status_code=status,
+            headers=_headers(),
+        )
+
+    async def home(request: Request):
+        if owner_hash is None:
+            return HTMLResponse(no_password_page(lang), headers=_headers())
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        now = time.time()
+        pending = ctx.approvals.pending(now)
+        tasks = [
+            (session.id, task)
+            for session in ctx.sessions.all()
+            for task in session.tasks.running()
+        ]
+        audit = ctx.audit.recent(_AUDIT_RECENT)
+        csrf = request.cookies.get(CSRF_COOKIE)
+        reissue = not verify_csrf_token(csrf, csrf_secret)
+        if reissue:
+            # No usable token in the browser (expired cookie, cleared
+            # jar): mint one so the forms below work after this load.
+            csrf = make_csrf_token(csrf_secret)
+        response = HTMLResponse(
+            render_home(pending, tasks, audit, csrf, lang, now), headers=_headers()
+        )
+        if reissue:
+            _set_cookie(response, CSRF_COOKIE, csrf, OWNER_MAX_AGE)
+        return response
+
+    async def login_get(request: Request):
+        if owner_hash is None:
+            return HTMLResponse(no_password_page(lang), headers=_headers())
+        next_url = _safe_next(request.query_params.get("next"))
+        remaining = throttle.is_locked(_client_key(request))
+        if remaining:
+            # Viewing the page while locked out still answers 200 — the
+            # throttle is about attempts, and the form is simply not
+            # offered (no password field while locked).
+            return _throttled_login(
+                [
+                    ("web.login_throttled", {}),
+                    ("web.remaining", {"n": remaining}),
+                ],
+                next_url,
+                200,
+            )
+        return HTMLResponse(
+            render_login(None, next_url, None, lang), headers=_headers()
+        )
+
+    async def login_post(request: Request):
+        if owner_hash is None:
+            return PlainTextResponse(
+                t("web.no_password_yet", lang), status_code=403, headers=_headers()
+            )
+        form = await request.form()
+        next_url = _safe_next(form.get("next"))
+        key = _client_key(request)
+        remaining = throttle.is_locked(key)
+        if remaining:
+            return _throttled_login(
+                [
+                    ("web.login_throttled", {}),
+                    ("web.remaining", {"n": remaining}),
+                ],
+                next_url,
+                429,
+            )
+        password = form.get("password")
+        if not isinstance(password, str) or not verify_token(password, owner_hash):
+            throttle.record_failure(key, time.time())
+            return HTMLResponse(
+                render_login([("web.login_bad", {})], next_url, None, lang),
+                status_code=401,
+                headers=_headers(),
+            )
+        throttle.reset(key)
+        response = _redirect(next_url)
+        now = time.time()
+        _set_cookie(
+            response, OWNER_COOKIE, make_owner_cookie(owner_hash, now), OWNER_MAX_AGE
+        )
+        _set_cookie(
+            response, CSRF_COOKIE, make_csrf_token(csrf_secret), OWNER_MAX_AGE
+        )
+        return response
+
+    async def approve(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        if ctx.approvals.approve(str(form.get("approval_id") or "")) is None:
+            return _not_found()
+        return _redirect("/web")
+
+    async def deny(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        if not ctx.approvals.deny(str(form.get("approval_id") or "")):
+            return _not_found()
+        return _redirect("/web")
+
+    async def kill(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        task_id = str(form.get("task_id") or "")
+        for session in ctx.sessions.all():
+            task = session.tasks.get(task_id)
+            if task is not None and task.status == "running":
+                # Mark first (same order as manage_task's kill), so the
+                # drain records "killed" whatever the teardown does;
+                # the job object reaches the MSYS grandchildren that
+                # taskkill /T cannot see.
+                task.killed = True
+                await terminate_tree(
+                    task.proc,
+                    can_signal=not task.daemon and has_console(),
+                    job=task.job,
+                )
+                return _redirect("/web")
+        return _not_found()
+
+    async def logout(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        response = _redirect("/web/login")
+        _set_cookie(response, OWNER_COOKIE, "", 0, delete=True)
+        _set_cookie(response, CSRF_COOKIE, "", 0, delete=True)
+        return response
+
+    async def health(request: Request):
+        # Tunnel self-check: no auth, no configuration, nothing but ok.
+        return JSONResponse({"ok": True}, headers=_headers())
+
+    return [
+        Route("/web", home, methods=["GET"]),
+        Route("/web/login", login_get, methods=["GET"]),
+        Route("/web/login", login_post, methods=["POST"]),
+        Route("/web/approve", approve, methods=["POST"]),
+        Route("/web/deny", deny, methods=["POST"]),
+        Route("/web/kill", kill, methods=["POST"]),
+        Route("/web/logout", logout, methods=["POST"]),
+        Route("/web/health", health, methods=["GET"]),
+    ]

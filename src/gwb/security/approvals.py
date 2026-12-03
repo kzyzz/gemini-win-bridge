@@ -35,9 +35,16 @@ class Approvals:
         return approval
 
     def pending(self, now: float | None = None) -> list[Approval]:
+        """The approvals still awaiting the owner's decision.
+
+        Approved ones stay in the store until their session consumes
+        them (or the TTL purges them), but they are no longer *pending*
+        — the owner has decided, only the model's ``Confirm=true``
+        retry remains — so the web console must not keep showing them.
+        """
         now = time.time() if now is None else now
         self._purge(now)
-        return list(self._items.values())
+        return [a for a in self._items.values() if not a.approved]
 
     def approve(self, approval_id: str) -> Approval | None:
         self._purge(time.time())

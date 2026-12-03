@@ -40,6 +40,8 @@ from gwb.i18n import t
 from gwb.server.http_app import build_http_app, pick_port, serve_http
 from gwb.server.stdio_app import run_stdio
 from gwb.single_instance import clear_pid, is_pid_alive, read_pid, stop_process, write_pid
+from gwb.web.cookies import new_csrf_secret
+from gwb.web.pages import web_routes
 
 #: The single-instance record, next to config.json in the config dir.
 _PID_FILE = "server.pid"
@@ -356,8 +358,20 @@ async def _serve_async(args) -> int:
             "started": time.time(),
         },
     )
-    # Task 25 passes the /web console routes; local serve mounts only /healthz.
-    app = build_http_app(ctx, cfg, extra_routes=None)
+    # The /web console rides on the same app as /healthz and the MCP
+    # endpoint (Task 25).  With no auth.json there is no password: the
+    # console then only explains how to set one.  The CSRF secret is
+    # per-process, so a restart voids every open form — fail closed.
+    app = build_http_app(
+        ctx,
+        cfg,
+        extra_routes=web_routes(
+            ctx,
+            cfg,
+            owner_hash=owner.load_owner_hash(config_dir()),
+            csrf_secret=new_csrf_secret(),
+        ),
+    )
     _banner(port, public_url)
     try:
         await serve_http(app, cfg, port, _on_listening(cfg))

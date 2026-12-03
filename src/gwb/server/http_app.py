@@ -7,8 +7,8 @@ local mode leaves it to the SDK's built-in protection, task brief
 background thread so the main thread stays the asyncio runner's, which
 is what lets a Ctrl+C arrive as a task cancellation instead of a lost
 signal.  OAuth (``issuer_url``/``token_verifier``/``provider``) stays
-None until Task 26 and the tunnel until Task 27; ``extra_routes`` stays
-None until Task 25 wires the ``/web`` console.
+None until Task 26 and the tunnel until Task 27; ``extra_routes``
+carries the ``/web`` console that ``cli.cmd_serve`` passes in.
 """
 
 from __future__ import annotations
@@ -133,7 +133,7 @@ def build_http_app(
 ) -> Starlette:
     """The Streamable HTTP Starlette app serving *ctx*'s tools.
 
-    ``/healthz`` (plus *extra_routes* once Task 25 passes them) rides
+    ``/healthz`` plus *extra_routes* (the ``/web`` console) ride
     along as custom routes on the same app.  Auth arguments are wired
     but unused until Task 26: with no ``token_verifier`` the SDK serves
     the MCP endpoint unauthenticated, which is exactly local mode.
