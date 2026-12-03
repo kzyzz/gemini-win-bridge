@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # W-11: the whole suite runs on Windows — that is the target platform.
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          # pins UV_PYTHON so sync/run use exactly 3.12
+          python-version: "3.12"
+      - run: uv python install 3.12
+      - run: uv sync --all-extras --dev
+      - run: uv run pytest -q
+
+  build:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - run: uv python install 3.12
+      - run: uv sync
+      - run: uv run python scripts/build_exe.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gwb-windows-x86_64
+          path: dist/gwb.exe
+          if-no-files-found: error
+
+  # Only on a v* tag: rename the exe to the release asset name, then
+  # attach it to the GitHub release.
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: gwb-windows-x86_64
+          path: dist
+      - name: Name the release asset
+        shell: pwsh
+        run: Copy-Item dist/gwb.exe dist/gwb-windows-x86_64.exe
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/gwb-windows-x86_64.exe

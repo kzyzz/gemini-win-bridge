@@ -5,5 +5,8 @@ __pycache__/
 .venv/
 dist/
 build/
+*.spec.bak
 .pytest_cache/
 *.egg-info/
+.coverage
+htmlcov/

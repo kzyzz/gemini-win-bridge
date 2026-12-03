@@ -66,13 +66,22 @@ def _child_env() -> dict[str, str]:
     ``PATH`` (a frozen build needs it to resolve its bundled Python) and
     the UTF-8 stdio encoding travel over; on Windows ``SystemRoot`` and
     ``SystemDrive`` are required as well, because asyncio's event loop
-    needs them for WSAStartup (Task 22a review).  Nothing else of the
-    parent's environment leaks to the snippet.
+    needs them for WSAStartup (Task 22a review).  ``TEMP``/``TMP`` go
+    along too: a frozen one-file worker re-executes the exe, and the
+    PyInstaller bootloader extracts itself under ``GetTempPathW``'s
+    base — without the variables that probe falls back to the (not
+    writable) Windows directory and the worker dies before Python even
+    starts (Task 29 smoke).  Nothing else of the parent's environment
+    leaks to the snippet.
     """
     env = {"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8"}
     if sys.platform == "win32":
         env["SystemRoot"] = os.environ.get("SystemRoot", "")
         env["SystemDrive"] = os.environ.get("SystemDrive", "")
+        for var in ("TEMP", "TMP"):
+            value = os.environ.get(var)
+            if value:
+                env[var] = value
     return env
 
 

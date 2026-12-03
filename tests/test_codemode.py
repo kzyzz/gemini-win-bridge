@@ -285,9 +285,15 @@ async def test_worker_environment_is_minimal(fake, make, monkeypatch):
     expected = {"PATH": os.environ.get("PATH", ""), "PYTHONIOENCODING": "utf-8"}
     if sys.platform == "win32":
         # asyncio in the child needs WSAStartup, which needs SystemRoot
-        # (Task 22a review); SystemDrive travels with it.
+        # (Task 22a review); SystemDrive travels with it.  TEMP/TMP go
+        # along because a frozen one-file worker re-executes the exe and
+        # the PyInstaller bootloader extracts itself under the base
+        # GetTempPathW resolves from them (Task 29 smoke).
         expected["SystemRoot"] = os.environ.get("SystemRoot", "")
         expected["SystemDrive"] = os.environ.get("SystemDrive", "")
+        for var in ("TEMP", "TMP"):
+            if os.environ.get(var):
+                expected[var] = os.environ[var]
     assert captured["env"] == expected
     assert captured["cwd"] == tempfile.gettempdir()
     assert ex.status == "done"
