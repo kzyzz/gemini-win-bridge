@@ -19,8 +19,10 @@ import os
 import subprocess
 import sys
 import time
+from urllib.parse import urlparse
 
 from gwb.auth import owner
+from gwb.auth.provider import BridgeProvider
 from gwb.commands.terminate import terminate_all
 from gwb.config import (
     JSON_KEYS,
@@ -41,7 +43,9 @@ from gwb.server.http_app import build_http_app, pick_port, serve_http
 from gwb.server.stdio_app import run_stdio
 from gwb.single_instance import clear_pid, is_pid_alive, read_pid, stop_process, write_pid
 from gwb.web.cookies import new_csrf_secret
+from gwb.web.oauth_pages import oauth_routes
 from gwb.web.pages import web_routes
+from gwb.web.throttle import LoginThrottle
 
 #: The single-instance record, next to config.json in the config dir.
 _PID_FILE = "server.pid"
@@ -297,7 +301,7 @@ def cmd_stop(args) -> int:
 
 
 def cmd_serve(args) -> int:
-    """Start the MCP server (HTTP transport, local lifecycle; §5.11)."""
+    """Start the MCP server (HTTP transport; local and remote, §5.11)."""
     return asyncio.run(_serve_async(args))
 
 
@@ -346,8 +350,23 @@ async def _serve_async(args) -> int:
     # The real port reaches every URL the tools report (W-10).
     ctx.port = port
     ctx.web_base = f"http://127.0.0.1:{port}/web"
-    # Task 27 starts the tunnel here; a purely local serve has no public URL.
+    # --- remote modes (Task 26) -----------------------------------------
+    # 'public' knows its base URL from config.json (parse_config already
+    # rejects a non-https publicBaseUrl); tailscale and cloudflare need
+    # their tunnel, which arrives in Task 27.
     public_url = None
+    if cfg.connect == "public":
+        public_url = cfg.public_base_url
+    elif cfg.connect in ("tailscale", "cloudflare"):
+        # Task 27 placeholder: the tunnel startup that produces a public
+        # URL goes here.  Until then the server serves loopback-only.
+        print(
+            "tunnel integration arrives with Task 27; "
+            "serving loopback-only until then",
+            file=sys.stderr,
+        )
+    if public_url:
+        ctx.public_url = public_url.rstrip("/")
     write_pid(
         _pid_path(),
         {
@@ -362,16 +381,35 @@ async def _serve_async(args) -> int:
     # endpoint (Task 25).  With no auth.json there is no password: the
     # console then only explains how to set one.  The CSRF secret is
     # per-process, so a restart voids every open form — fail closed.
-    app = build_http_app(
+    # Remote modes add the OAuth authorization server (Task 26): the
+    # provider persists its clients in the config dir, the consent page
+    # shares the console's password and throttle (its failures count
+    # under their own "oauth:<ip>" key).
+    owner_hash = owner.load_owner_hash(config_dir())
+    throttle = LoginThrottle()
+    routes = web_routes(
         ctx,
         cfg,
-        extra_routes=web_routes(
+        owner_hash=owner_hash,
+        csrf_secret=new_csrf_secret(),
+        throttle=throttle,
+    )
+    if public_url:
+        provider = BridgeProvider(config_dir() / "clients.json")
+        provider.set_issuer(public_url)
+        routes = routes + oauth_routes(
+            provider, cfg, owner_hash=owner_hash, throttle=throttle
+        )
+        app = build_http_app(
             ctx,
             cfg,
-            owner_hash=owner.load_owner_hash(config_dir()),
-            csrf_secret=new_csrf_secret(),
-        ),
-    )
+            issuer_url=public_url,
+            provider=provider,
+            hostnames=[urlparse(public_url).hostname],
+            extra_routes=routes,
+        )
+    else:
+        app = build_http_app(ctx, cfg, extra_routes=routes)
     _banner(port, public_url)
     try:
         await serve_http(app, cfg, port, _on_listening(cfg))

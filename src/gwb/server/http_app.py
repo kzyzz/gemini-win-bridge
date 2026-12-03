@@ -1,14 +1,19 @@
-"""MCP Streamable HTTP application and the uvicorn lifecycle (Task 24).
+"""MCP Streamable HTTP application and the uvicorn lifecycle.
 
-This is the local-mode wiring of Task 20's ``Server``: port selection
-(W-10), the ``/healthz`` probe, the DNS-rebinding allowlist (loopback
-local mode leaves it to the SDK's built-in protection, task brief
-§2.7's hostnames otherwise) and :func:`serve_http` — uvicorn in a
-background thread so the main thread stays the asyncio runner's, which
-is what lets a Ctrl+C arrive as a task cancellation instead of a lost
-signal.  OAuth (``issuer_url``/``token_verifier``/``provider``) stays
-None until Task 26 and the tunnel until Task 27; ``extra_routes``
-carries the ``/web`` console that ``cli.cmd_serve`` passes in.
+This is the local-mode wiring of Task 20's ``Server`` plus Task 26's
+remote-mode OAuth: port selection (W-10), the ``/healthz`` probe, the
+DNS-rebinding allowlist (loopback local mode leaves it to the SDK's
+built-in protection, task brief §2.7's hostnames otherwise) and
+:func:`serve_http` — uvicorn in a background thread so the main
+thread stays the asyncio runner's, which is what lets a Ctrl+C arrive
+as a task cancellation instead of a lost signal.
+
+Remote modes (``provider`` + ``issuer_url``) assemble the SDK's
+:class:`AuthSettings`: the authorization-server endpoints
+(``/register``, ``/authorize``, ``/token``, ``/revoke`` and the
+well-known metadata) mount alongside ``/mcp``, which then demands a
+bearer token.  ``extra_routes`` carries the ``/web`` console and the
+OAuth consent page that ``cli.cmd_serve`` passes in.
 """
 
 from __future__ import annotations
@@ -20,13 +25,19 @@ import time
 from typing import Callable
 
 import uvicorn
-from mcp.server.auth.settings import AuthSettings
+from mcp.server.auth.settings import (
+    AuthSettings,
+    ClientRegistrationOptions,
+    RevocationOptions,
+)
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from gwb.auth.provider import SCOPE
+from gwb.auth.verifier import BridgeTokenVerifier
 from gwb.config import Config, ConfigError
 from gwb.context import AppContext
 from gwb.i18n import t
@@ -80,13 +91,19 @@ def allowed_hosts_for(
     A loopback bind without extra hostnames returns None, letting the
     SDK enable its own protection (``127.0.0.1``/``localhost``/``[::1]``
     with any port).  Anything else — a non-loopback bind or tunnel
-    hostnames — gets the task brief §2.7 allowlist: every hostname with
-    a wildcard port plus the loopback hosts, every hostname's https
-    origin plus the loopback origins and Gemini's.
+    hostnames — gets the task brief §2.7 allowlist: every hostname both
+    bare and with a wildcard port (a tunnel terminates TLS on 443, so
+    the browser's Host header carries no port) plus the loopback
+    hosts, every hostname's https origin plus the loopback origins and
+    Gemini's.
     """
     if not hostnames and cfg.bind_host() in ("127.0.0.1", "localhost", "::1"):
         return None
-    hosts = [f"{hostname}:*" for hostname in hostnames]
+    hosts = [
+        entry
+        for hostname in hostnames
+        for entry in (hostname, f"{hostname}:*")
+    ]
     origins = [f"https://{hostname}" for hostname in hostnames]
     return TransportSecuritySettings(
         allowed_hosts=hosts + ["127.0.0.1:*", "localhost:*"],
@@ -133,20 +150,39 @@ def build_http_app(
 ) -> Starlette:
     """The Streamable HTTP Starlette app serving *ctx*'s tools.
 
-    ``/healthz`` plus *extra_routes* (the ``/web`` console) ride
-    along as custom routes on the same app.  Auth arguments are wired
-    but unused until Task 26: with no ``token_verifier`` the SDK serves
-    the MCP endpoint unauthenticated, which is exactly local mode.
+    ``/healthz`` plus *extra_routes* (the ``/web`` console and the OAuth
+    consent page) ride along as custom routes on the same app.
+
+    Local mode passes neither ``provider`` nor ``issuer_url``: the SDK
+    serves ``/mcp`` unauthenticated (Task 24 behavior, unchanged).
+    Remote modes pass both, and the full OAuth 2.1 authorization server
+    mounts around ``/mcp`` — dynamic registration, authorize, token,
+    revocation and both well-known metadata documents, with ``/mcp``
+    itself answering 401 + ``WWW-Authenticate`` until a bearer arrives.
+    A missing ``token_verifier`` defaults to the provider's own
+    registry (:class:`~gwb.auth.verifier.BridgeTokenVerifier`).
     """
     server, _ = build_server(ctx)
     routes = [Route("/healthz", health_endpoint(ctx), methods=["GET"])]
     routes += extra_routes or []
     auth = None
-    if token_verifier:
+    if provider is not None and issuer_url:
+        issuer = issuer_url.rstrip("/")
+        if token_verifier is None:
+            token_verifier = BridgeTokenVerifier(provider)
         auth = AuthSettings(
-            issuer_url=issuer_url,
-            resource_server_url=ctx.public_url,
-            required_scopes=None,
+            issuer_url=issuer,
+            resource_server_url=f"{issuer}/mcp",
+            required_scopes=[SCOPE],
+            validate_token_resource=False,
+            client_registration_options=ClientRegistrationOptions(
+                enabled=True,
+                valid_scopes=[SCOPE],
+                default_scopes=[SCOPE],
+            ),
+            # Without this the /revoke endpoint never mounts, and the
+            # brief's revocation scenario would 404.
+            revocation_options=RevocationOptions(enabled=True),
         )
     return server.streamable_http_app(
         host=cfg.bind_host(),

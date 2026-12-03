@@ -53,8 +53,9 @@ from gwb.web.throttle import LoginThrottle
 _AUDIT_RECENT = 50
 #: Characters kept of a task's command in the running table.
 _TASK_CMD_CHARS = 120
-#: The security header set every /web response carries (§5.9).
-_SECURITY_HEADERS = {
+#: The security header set every /web response carries (§5.9) — the
+#: OAuth consent page (Task 26) shares the same set.
+SECURITY_HEADERS = {
     "Cache-Control": "no-store",
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "no-referrer",
@@ -336,7 +337,7 @@ def web_routes(
     secure = cfg.connect in ("tailscale", "cloudflare", "public")
 
     def _headers() -> dict[str, str]:
-        return dict(_SECURITY_HEADERS)
+        return dict(SECURITY_HEADERS)
 
     def _redirect(target: str) -> RedirectResponse:
         return RedirectResponse(target, status_code=303, headers=_headers())
