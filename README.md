@@ -53,13 +53,13 @@ by the owner before it runs.
 **B) From source**
 
 ```
-pip install git+https://github.com/<owner>/gemini-win-bridge
+pip install git+https://github.com/shiyuanzheng/gemini-win-bridge
 ```
 
 or with uv:
 
 ```
-uv tool install git+https://github.com/<owner>/gemini-win-bridge
+uv tool install git+https://github.com/shiyuanzheng/gemini-win-bridge
 ```
 
 This requires Python 3.12+ and Git for Windows on the `PATH`.

@@ -42,13 +42,13 @@ Windows 原生 MCP 服务：让网页版 Gemini 读写本地文件、在工作�
 **B）源码安装**
 
 ```
-pip install git+https://github.com/<owner>/gemini-win-bridge
+pip install git+https://github.com/shiyuanzheng/gemini-win-bridge
 ```
 
 或使用 uv：
 
 ```
-uv tool install git+https://github.com/<owner>/gemini-win-bridge
+uv tool install git+https://github.com/shiyuanzheng/gemini-win-bridge
 ```
 
 需要 Python 3.12+ 与 `PATH` 中的 Git for Windows。
