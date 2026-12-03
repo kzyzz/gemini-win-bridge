@@ -21,7 +21,7 @@ from collections import deque
 
 from gwb.commands.terminate import terminate_tree
 from gwb.i18n import t
-from gwb.tunnels.base import TunnelError, hostname_of, resolve_binary
+from gwb.tunnels.base import _NO_WINDOW, TunnelError, hostname_of, resolve_binary
 
 #: Fix hint when the binary is missing; gwb never installs it itself.
 CLOUDFLARED_HINT = "winget install Cloudflare.cloudflared"
@@ -43,8 +43,6 @@ _STOP_TIMEOUT_S = 12.0
 _READER_JOIN_S = 2.0
 #: Seconds the failure path may wait to reap the already-dead child.
 _REAP_S = 5.0
-
-_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 class _ReaderState:

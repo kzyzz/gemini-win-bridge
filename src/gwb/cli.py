@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 
 from gwb.auth import owner
 from gwb.auth.provider import BridgeProvider
@@ -124,7 +125,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("serve", help="start the MCP server (local or tunneled)")
     p.add_argument("--port", type=int, metavar="N")
-    p.add_argument("--no-tunnel", action="store_true")
+    p.add_argument(
+        "--no-tunnel",
+        action="store_true",
+        help="skip the tunnel and serve loopback only (the escape hatch "
+        "for a broken tailscale/cloudflared install)",
+    )
     p.set_defaults(func=cmd_serve)
 
     p = sub.add_parser("stdio", help="run the MCP server on stdio")
@@ -322,6 +328,14 @@ async def _serve_async(args) -> int:
         except ConfigError as e:
             print(f"ConfigError: {e}", file=sys.stderr)
             return 1
+    if getattr(args, "no_tunnel", False):
+        # ``--no-tunnel`` promises loopback-only service.  Public mode
+        # would otherwise bind every interface with no OAuth mounted
+        # (the flag strips the public side below), so the bind is
+        # pinned to loopback here — the promise covers the socket, not
+        # just the skipped tunnel.  Tailscale/cloudflare already bind
+        # loopback; the pin changes nothing for them.
+        cfg = replace(cfg, listen_host="127.0.0.1")
     # W-09: a live pid record refuses the second instance before it can
     # touch the port or the pid file.
     info = read_pid(_pid_path())
@@ -354,13 +368,23 @@ async def _serve_async(args) -> int:
     # and no half-open funnel behind — just the message plus its
     # winget hint, and exit code 1 (design §5.11: port → tunnel →
     # app → listen; the tunnel URL is only known once it is up).
-    try:
-        tunnel = await start_tunnel(cfg, port)
-    except TunnelError as e:
-        print(e.message, file=sys.stderr)
-        if e.hint:
-            print(f"hint: {e.hint}", file=sys.stderr)
-        return 1
+    # ``--no-tunnel`` is the escape hatch for a broken tailscale or
+    # cloudflared install: no tunnel is started at all, a remote mode
+    # is told once, and the serve continues loopback-only — the app
+    # then builds exactly like local (no issuer, no provider, no
+    # hostnames in the DNS-rebinding allowlist).
+    tunnel = None
+    if getattr(args, "no_tunnel", False):
+        if cfg.is_remote():
+            print(t("serve.tunnel_disabled", cfg.language), file=sys.stderr)
+    else:
+        try:
+            tunnel = await start_tunnel(cfg, port)
+        except TunnelError as e:
+            print(e.message, file=sys.stderr)
+            if e.hint:
+                print(f"hint: {e.hint}", file=sys.stderr)
+            return 1
     public_url = tunnel.url if tunnel is not None else None
     hostname = tunnel.hostname if tunnel is not None else None
     # The issuer is the public root without "/mcp": the OAuth
@@ -370,51 +394,60 @@ async def _serve_async(args) -> int:
     issuer_url = _issuer_url(public_url)
     if issuer_url:
         ctx.public_url = issuer_url
-    write_pid(
-        _pid_path(),
-        {
-            "pid": os.getpid(),
-            "port": port,
-            "connect": cfg.connect,
-            "public_url": issuer_url,
-            "started": time.time(),
-        },
-    )
-    # The /web console rides on the same app as /healthz and the MCP
-    # endpoint (Task 25).  With no auth.json there is no password: the
-    # console then only explains how to set one.  The CSRF secret is
-    # per-process, so a restart voids every open form — fail closed.
-    # Remote modes add the OAuth authorization server (Task 26): the
-    # provider persists its clients in the config dir, the consent page
-    # shares the console's password and throttle (its failures count
-    # under their own "oauth:<ip>" key), and the tunnel's hostname
-    # joins the DNS-rebinding allowlist (§2.7).
-    owner_hash = owner.load_owner_hash(config_dir())
-    throttle = LoginThrottle()
-    routes = web_routes(
-        ctx,
-        cfg,
-        owner_hash=owner_hash,
-        csrf_secret=new_csrf_secret(),
-        throttle=throttle,
-    )
-    provider = None
-    if issuer_url:
-        provider = BridgeProvider(config_dir() / "clients.json")
-        provider.set_issuer(issuer_url)
-        routes = routes + oauth_routes(
-            provider, cfg, owner_hash=owner_hash, throttle=throttle
-        )
-    app = build_http_app(
-        ctx,
-        cfg,
-        issuer_url=issuer_url,
-        provider=provider,
-        hostnames=[hostname] if hostname else [],
-        extra_routes=routes,
-    )
-    _banner(cfg, port, public_url)
+    # The pid record and everything built after it — the routes, the
+    # OAuth provider, the app, the banner — share the serve's own
+    # try/finally: an unexpected failure between the tunnel's success
+    # and the listen (say a build_http_app crash) must not escape
+    # serve with the pid file still on disk and an orphaned tunnel
+    # child still holding a live public URL; the finally clears the
+    # one and reaps the other before the exception goes on.  (A
+    # TunnelError above never started a tunnel, so that path keeps
+    # its own early return — there is nothing to clean up.)
     try:
+        write_pid(
+            _pid_path(),
+            {
+                "pid": os.getpid(),
+                "port": port,
+                "connect": cfg.connect,
+                "public_url": issuer_url,
+                "started": time.time(),
+            },
+        )
+        # The /web console rides on the same app as /healthz and the MCP
+        # endpoint (Task 25).  With no auth.json there is no password: the
+        # console then only explains how to set one.  The CSRF secret is
+        # per-process, so a restart voids every open form — fail closed.
+        # Remote modes add the OAuth authorization server (Task 26): the
+        # provider persists its clients in the config dir, the consent page
+        # shares the console's password and throttle (its failures count
+        # under their own "oauth:<ip>" key), and the tunnel's hostname
+        # joins the DNS-rebinding allowlist (§2.7).
+        owner_hash = owner.load_owner_hash(config_dir())
+        throttle = LoginThrottle()
+        routes = web_routes(
+            ctx,
+            cfg,
+            owner_hash=owner_hash,
+            csrf_secret=new_csrf_secret(),
+            throttle=throttle,
+        )
+        provider = None
+        if issuer_url:
+            provider = BridgeProvider(config_dir() / "clients.json")
+            provider.set_issuer(issuer_url)
+            routes = routes + oauth_routes(
+                provider, cfg, owner_hash=owner_hash, throttle=throttle
+            )
+        app = build_http_app(
+            ctx,
+            cfg,
+            issuer_url=issuer_url,
+            provider=provider,
+            hostnames=[hostname] if hostname else [],
+            extra_routes=routes,
+        )
+        _banner(cfg, port, public_url)
         await serve_http(app, cfg, port, _on_listening(cfg))
     finally:
         clear_pid(_pid_path())

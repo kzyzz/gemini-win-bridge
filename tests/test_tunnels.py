@@ -12,13 +12,18 @@ environment variables the child inherits.
 
 from __future__ import annotations
 
+import json
 import os
+import socket
 import sys
 import time
 
 import pytest
 
+from gwb import cli as cli_module
+from gwb.cli import main
 from gwb.config import Config
+from gwb.i18n import t
 from gwb.single_instance import is_pid_alive
 from gwb.tunnels.base import TunnelError, hostname_of
 from gwb.tunnels.cloudflare import start_cloudflare
@@ -238,3 +243,140 @@ async def test_funnel_off_for_local_runs_nothing(fake_bin):
     funnel_off_for(Config(connect="local"))
     assert _calls(fake_bin) == []
     assert not (fake_bin / "calls.txt").exists()
+
+
+# --- the serve lifecycle around the tunnel (Task 27 fix round 1) -------------------
+
+
+class _Boom(Exception):
+    """The unexpected app-construction failure the review probed."""
+
+
+def _free_port() -> int:
+    """A bindable loopback port (test_serve_e2e's helper shape)."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def _write_config(cfg_dir, ws, port, connect, **extra) -> None:
+    """A deterministic config.json for an in-process serve."""
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "config.json").write_text(
+        json.dumps(
+            {
+                "connect": connect,
+                "listenPort": port,
+                "workspace": [str(ws)],
+                "language": "en",
+                "shell": "git-bash",
+                **extra,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_serve_construction_failure_cleans_pid_and_tunnel(
+    ws, tmp_path, monkeypatch, fake_bin
+):
+    """Review (Important): an exception between start_tunnel success and
+    the serve try — here build_http_app failing — used to escape
+    cmd_serve with server.pid still on disk and an orphaned cloudflared
+    child still alive holding a live trycloudflare URL.  The pid record
+    and everything built after it now share the serve's own
+    try/finally, so the exception escapes nonzero with the pid file
+    cleared and the cloudflared child reaped.
+    """
+    cfg_dir = tmp_path / "cfg"
+    monkeypatch.setenv("GWB_CONFIG_DIR", str(cfg_dir))
+    port = _free_port()
+    _write_config(cfg_dir, ws, port, "cloudflare")
+
+    # Spy on start_tunnel so the tunnel serve started — and the child
+    # behind it — stays knowable after serve has forgotten it.
+    started: list = []
+    real_start_tunnel = cli_module.start_tunnel
+
+    async def spy_start_tunnel(cfg, port):
+        tunnel = await real_start_tunnel(cfg, port)
+        if tunnel is not None:
+            started.append(tunnel)
+        return tunnel
+
+    def boom(*args, **kwargs):
+        raise _Boom("app construction failed")
+
+    monkeypatch.setattr(cli_module, "start_tunnel", spy_start_tunnel)
+    monkeypatch.setattr(cli_module, "build_http_app", boom)
+
+    with pytest.raises(_Boom):
+        main(["serve"])
+
+    # The tunnel really was up before the construction failed.
+    assert len(started) == 1
+    tunnel = started[0]
+    assert tunnel.url == "https://abc-def.trycloudflare.com/mcp"
+    assert any(line.startswith("tunnel --url") for line in _calls(fake_bin))
+    # The escaped exception leaves no pid record behind...
+    assert not (cfg_dir / "server.pid").exists()
+    # ...and no orphaned cloudflared still holding that URL.
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if tunnel.proc.poll() is not None and not is_pid_alive(tunnel.proc.pid):
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("cloudflared was still alive after serve failed")
+    assert tunnel.proc.poll() is not None
+    assert not is_pid_alive(tunnel.proc.pid)
+
+
+@pytest.mark.parametrize("connect", ["cloudflare", "public"])
+def test_serve_no_tunnel_skips_start_and_serves_loopback(
+    ws, tmp_path, monkeypatch, fake_bin, capsys, connect
+):
+    """``--no-tunnel`` was a dead flag; it now skips start_tunnel
+    entirely (a cloudflared that exists is never even asked to run),
+    tells a remote mode once (serve.tunnel_disabled), and builds the
+    local-shape app: no issuer, no OAuth provider, no hostnames — and
+    a loopback bind even in public mode, whose configured bind is
+    every interface.
+    """
+    cfg_dir = tmp_path / "cfg"
+    monkeypatch.setenv("GWB_CONFIG_DIR", str(cfg_dir))
+    _write_config(
+        cfg_dir, ws, _free_port(), connect, publicBaseUrl="https://x.example"
+    )
+
+    built: list = []
+    served: list = []
+
+    def spy_build_http_app(ctx, cfg, **kwargs):
+        built.append(kwargs)
+        return object()
+
+    async def fake_serve_http(app, cfg, port, on_listening):
+        served.append((app, cfg, port))
+
+    monkeypatch.setattr(cli_module, "build_http_app", spy_build_http_app)
+    monkeypatch.setattr(cli_module, "serve_http", fake_serve_http)
+
+    assert main(["serve", "--no-tunnel"]) == 0
+
+    # No tunnel binary was ever asked to run.
+    assert not (fake_bin / "calls.txt").exists()
+    # The remote mode was told, once, in its configured language.
+    assert t("serve.tunnel_disabled", "en") in capsys.readouterr().err
+    # The app is the local shape: nothing public about it, but the
+    # /web console still rides along.
+    assert len(built) == 1
+    assert built[0]["issuer_url"] is None
+    assert built[0]["provider"] is None
+    assert built[0]["hostnames"] == []
+    assert built[0]["extra_routes"]
+    # The serve itself ran once on the loopback bind, and the finally
+    # cleared the pid record it had written.
+    assert len(served) == 1
+    assert served[0][1].bind_host() == "127.0.0.1"
+    assert not (cfg_dir / "server.pid").exists()
