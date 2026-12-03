@@ -49,8 +49,11 @@ from gwb.files.write import atomic_write
 
 #: The one scope this server ever grants (design §5.8).
 SCOPE = "gemini-win-bridge"
-#: Seconds an authorization code (and a pending consent request) lives.
+#: Seconds an authorization code lives.
 CODE_TTL = 600
+#: Seconds a parked consent request may wait for its answer — the
+#: same lifetime as the code it would become.
+PENDING_TTL = CODE_TTL
 #: Seconds an access token is valid.
 ACCESS_TTL = 3600
 #: Seconds a refresh token is valid (30 days).
@@ -246,9 +249,25 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
         self._pending[request.id] = request
         return f"{self._issuer}/web/authorize?req={request.id}"
 
-    def get_pending(self, req_id: str) -> PendingAuthorization | None:
-        """The parked request *req_id* — a peek, nothing consumed."""
-        return self._pending.get(req_id)
+    def get_pending(
+        self, req_id: str, now: float | None = None
+    ) -> PendingAuthorization | None:
+        """The parked request *req_id* — a peek, nothing consumed.
+
+        Nothing consumed *while it lives*: a request past
+        :data:`PENDING_TTL` is evicted here and reported missing, so
+        parked consents can never accumulate without bound (anyone can
+        create one — dynamic registration is open and ``GET /authorize``
+        is unauthenticated — but none outlives its TTL in memory).
+        """
+        request = self._pending.get(req_id)
+        if request is None:
+            return None
+        now = time.time() if now is None else now
+        if now - request.created > PENDING_TTL:
+            self._pending.pop(req_id, None)
+            return None
+        return request
 
     def pop_pending(self, req_id: str) -> PendingAuthorization | None:
         """Take the parked request *req_id* out (a decision is final)."""
@@ -380,11 +399,17 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
             self._access.pop(access, None)
 
     async def load_access_token(self, token: str) -> AccessToken | None:
-        """The bearer's record — None when unknown or expired."""
+        """The bearer's record — None when unknown or expired.
+
+        An expired record is dropped on the way out: reads are the one
+        cheap, always-available eviction point, so a token nobody may
+        use anymore stops occupying memory the moment it is checked.
+        """
         record = self._access.get(token)
         if record is None:
             return None
         if record.expires_at is not None and record.expires_at < time.time():
+            self._access.pop(token, None)
             return None
         return record
 

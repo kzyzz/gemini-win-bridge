@@ -43,7 +43,7 @@ from mcp.shared.auth import OAuthClientMetadata
 from pydantic import AnyUrl
 
 from gwb.auth.owner import hash_token
-from gwb.auth.provider import ACCESS_TTL, SCOPE, BridgeProvider
+from gwb.auth.provider import ACCESS_TTL, PENDING_TTL, SCOPE, BridgeProvider
 from gwb.config import Config
 from gwb.context import make_context
 from gwb.server.http_app import build_http_app
@@ -470,9 +470,65 @@ async def test_expired_authorization_request_is_404(ws, tmp_path, monkeypatch):
         client = await _register(hc)
         req_id = await _park(hc, client["client_id"], challenge=_challenge_of(_verifier()))
         pending = provider.get_pending(req_id)
-        pending.created = time.time() - 600  # as old as the code would be
+        pending.created = time.time() - PENDING_TTL - 5  # past the wall
+        # The GET that peeks at it evicts and answers 404...
         res = await hc.get("/web/authorize", params={"req": req_id})
         assert res.status_code == 404
+        # ...and the entry is really gone, not merely hidden.
+        assert req_id not in provider._pending
+
+
+async def test_expired_authorization_request_cannot_be_allowed(
+    ws, tmp_path, monkeypatch
+):
+    """The review's scenario: a pending 10,000 s past its TTL still
+    answered POST allow with a working code.
+
+    Now the 404 comes before the password is read and before the
+    throttle is consulted: no code is issued, the eviction itself
+    consumes the pending, and an expired request spends none of the
+    owner's throttle budget (a wrong password on one is a 404, not a
+    401 re-render that counts as a failure).
+    """
+    async with _remote(ws, tmp_path, monkeypatch) as (provider, hc):
+        client = await _register(hc)
+        # Correct password, expired request: 404, and nothing issued.
+        stale = await _park(
+            hc, client["client_id"], challenge=_challenge_of(_verifier())
+        )
+        provider._pending[stale].created = time.time() - 10_000
+        allowed = await hc.post(
+            "/web/authorize", data={"req": stale, "password": _PASSWORD}
+        )
+        assert allowed.status_code == 404
+        assert "Start again from the client" in allowed.text
+        assert provider._pending == {}  # evicted, not parked
+        assert provider._codes == {}  # no code was minted
+        # Wrong password, expired request: 404 (the password is never
+        # read), and it must not count as a throttle failure — four
+        # real failures leave the owner one correct attempt away from
+        # a code, where a consumed budget would have locked her out.
+        stale2 = await _park(
+            hc, client["client_id"], challenge=_challenge_of(_verifier())
+        )
+        provider._pending[stale2].created = time.time() - 10_000
+        wrong = await hc.post(
+            "/web/authorize", data={"req": stale2, "password": "wrong"}
+        )
+        assert wrong.status_code == 404  # not the 401 re-render
+        fresh = await _park(
+            hc, client["client_id"], challenge=_challenge_of(_verifier())
+        )
+        for _ in range(4):
+            res = await hc.post(
+                "/web/authorize", data={"req": fresh, "password": "wrong"}
+            )
+            assert res.status_code == 401
+        good = await hc.post(
+            "/web/authorize", data={"req": fresh, "password": _PASSWORD}
+        )
+        assert good.status_code == 303
+        assert good.headers["location"].startswith(f"{_CALLBACK}?code=")
 
 
 async def test_unknown_authorization_request_is_404(ws, tmp_path, monkeypatch):
@@ -694,6 +750,59 @@ async def test_provider_authorize_parks_the_request():
     assert url.startswith(f"{ISSUER}/web/authorize?req=")
     req_id = parse_qs(urlparse(url).query)["req"][0]
     assert provider.get_pending(req_id) is not None
+
+
+async def test_provider_get_pending_evicts_expired_on_access():
+    """A parked request past PENDING_TTL is removed, not merely hidden.
+
+    Reads are the eviction point: every peek at an expired entry
+    drops it, so pendings (which anyone can create — /authorize is
+    unauthenticated) can never outlive their TTL in memory.
+    """
+    provider = BridgeProvider()
+    provider.set_issuer(ISSUER)
+    client = _client_info()
+    await provider.register_client(client)
+    req_id = parse_qs(
+        urlparse(await provider.authorize(client, _auth_params_model())).query
+    )["req"][0]
+    created = provider.get_pending(req_id).created
+    # Alive inside the TTL, with an explicit clock (and by the wall
+    # clock when the caller passes none — the GET handler's form).
+    assert provider.get_pending(req_id, now=created + PENDING_TTL) is not None
+    assert provider.get_pending(req_id) is not None
+    # A tick past it: gone from the answer and from the dict.
+    assert provider.get_pending(req_id, now=created + PENDING_TTL + 1) is None
+    assert req_id not in provider._pending
+    # And once evicted it stays gone (not resurrected by a later peek).
+    assert provider.get_pending(req_id) is None
+
+
+async def test_provider_load_access_token_evicts_expired_on_read():
+    """An expired access token is dropped when it is checked.
+
+    load_access_token is called on every bearer presentation, so the
+    expired records are reaped exactly as fast as they age out.
+    """
+    provider = BridgeProvider()
+    provider.set_issuer(ISSUER)
+    client = _client_info()
+    await provider.register_client(client)
+    parked = provider.get_pending(
+        parse_qs(
+            urlparse(await provider.authorize(client, _auth_params_model())).query
+        )["req"][0]
+    )
+    issued = await provider.exchange_authorization_code(
+        client, provider.issue_code(parked)
+    )
+    token = issued.access_token
+    assert token in provider._access
+    assert await provider.load_access_token(token) is not None
+    # Age it past its lifetime: the read evicts and reports None.
+    provider._access[token].expires_at = int(time.time()) - 1
+    assert await provider.load_access_token(token) is None
+    assert token not in provider._access
 
 
 async def test_provider_refresh_cannot_widen_scopes():

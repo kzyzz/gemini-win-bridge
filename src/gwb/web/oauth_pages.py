@@ -22,15 +22,11 @@ from starlette.responses import HTMLResponse, PlainTextResponse, RedirectRespons
 from starlette.routing import Route
 
 from gwb.auth.owner import verify_token
-from gwb.auth.provider import BridgeProvider, CODE_TTL
+from gwb.auth.provider import PENDING_TTL, BridgeProvider
 from gwb.config import Config
 from gwb.i18n import t
 from gwb.web.pages import SECURITY_HEADERS, escape, layout
 from gwb.web.throttle import LoginThrottle
-
-#: How long a parked authorization request may wait for its answer:
-#: the same lifetime as the code it would become.
-_PENDING_TTL = CODE_TTL
 
 
 def render_consent(
@@ -112,10 +108,8 @@ def oauth_routes(
     async def authorize_get(request: Request):
         pending = provider.get_pending(request.query_params.get("req") or "")
         if pending is None:
-            return _not_found()
-        if time.time() - pending.created >= _PENDING_TTL:
-            # The request waited past the code's own lifetime; a fresh
-            # authorization has to start over from the client.
+            # Unknown *or* expired — get_pending() evicts the expired
+            # ones itself, so this one answer covers both.
             return _not_found()
         client = await provider.get_client(pending.client_id)
         if client is None:
@@ -137,9 +131,17 @@ def oauth_routes(
     async def authorize_post(request: Request):
         form = await request.form()
         # Peek first: a wrong password must not consume the request —
-        # the owner can retry the very same consent form.
+        # the owner can retry the very same consent form.  get_pending()
+        # evicts anything past its TTL on the way out, so an expired
+        # request is already gone here — before a password is read, a
+        # throttle budget spent, or a code issued from it.
         pending = provider.get_pending(str(form.get("req") or ""))
         if pending is None:
+            return _not_found()
+        if time.time() - pending.created > PENDING_TTL:
+            # Defense in depth for the one path that issues codes: even
+            # if the entry slipped past eviction a tick ago, its
+            # lifetime is the wall, not a suggestion.
             return _not_found()
         if form.get("action") == "deny":
             # Deny takes no password: rejecting is always available.
