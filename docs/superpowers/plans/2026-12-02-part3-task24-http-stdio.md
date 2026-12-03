@@ -20,7 +20,7 @@
 
 ### 接口：`src/gwb/server/http_app.py`
 
-- `pick_port(cfg: Config, attempts: int = 10) -> int`：从 `cfg.listen_port` 起依次尝试 `attempts` 个端口，在 `cfg.bind_host()` 上 `bind` 后立即关闭；全失败 → `ConfigError(t("cli.port_exhausted"))`。Windows 上 socket 设 `SO_EXCLUSIVEADDRUSE`（有此常量时）
+- `pick_port(cfg: Config, attempts: int = 10) -> int`：从 `cfg.listen_port` 起依次尝试 `attempts` 个端口，在 `cfg.bind_host()` 上 `bind` 后立即关闭；全失败 → `ConfigError(t("serve.all_ports_busy"))`。Windows 上 socket 设 `SO_EXCLUSIVEADDRUSE`（有此常量时）
 - `allowed_hosts_for(cfg: Config, hostnames: list[str]) -> TransportSecuritySettings | None`：`cfg.bind_host()` 为回环且 `hostnames` 为空 → `None`（交给 SDK 自动保护）；否则 `TransportSecuritySettings(allowed_hosts=[f"{h}:*" for h in hostnames] + ["127.0.0.1:*", "localhost:*"], allowed_origins=[f"https://{h}" for h in hostnames] + ["http://127.0.0.1:*", "http://localhost:*", "https://gemini.google.com"])`（任务书 §2.7 允许列表；SDK 的 Host 匹配支持 `host:*` 通配端口形式，实现时以 `mcp.server.transport_security` 的匹配函数与官方文档为准，单测覆盖）
 - `health_endpoint(ctx: AppContext) -> Callable`：`GET /healthz` → `JSONResponse({"ok": True, "version": version(), "connect": cfg.connect, "workspace": cfg.connect == "local" and workspace or None})`（远程模式不泄露工作区）
 - `build_http_app(ctx: AppContext, cfg: Config, *, issuer_url: str | None = None, token_verifier=None, provider=None, hostnames: list[str] | None = None, extra_routes: list | None = None) -> Starlette`：
