@@ -4,7 +4,8 @@ main() is the console entry point.  Everything that runs without the
 server process lives here: init/config/doctor/password/url/status/stop
 plus the single-instance pid file.  ``serve`` is the full local and
 remote lifecycle — tunnel included (Task 27) — and ``stdio`` speaks
-the line protocol; the Textual wizard (Task 28) arrives later.  A
+the line protocol; the Textual wizard and main screen (Task 28) hang
+off ``setup`` and the no-argument entry via gwb.tui.runner.  A
 ``--code-mode-worker`` first argument jumps straight into the Code
 Mode worker before any argument parsing: the frozen build re-execs
 itself that way (gwb.codemode.manager), and nothing else may touch
@@ -486,9 +487,14 @@ def cmd_stdio(args) -> int:
 
 
 def cmd_setup(args) -> int:
-    """Placeholder: the Textual wizard arrives in Task 28."""
-    print("not implemented in this task")
-    return 1
+    """The interactive setup wizard (Task 28)."""
+    from gwb.tui.runner import run_setup
+
+    try:
+        current = load_config()
+    except ConfigError:
+        current = None
+    return run_setup(config_dir(), current=current.to_json() if current else None)
 
 
 # --- Internal helpers --------------------------------------------------------
@@ -557,17 +563,21 @@ def _on_listening(cfg: Config):
 def _no_arguments(parser: argparse.ArgumentParser) -> int:
     """``gwb`` with no subcommand (§5.11).
 
-    TTY and no config → the setup wizard (Task 28).  Otherwise there
-    is nothing interactive to do: without a config the no-config hint
-    plus the init usage goes out with exit code 1; with a config the
-    plain help does.
+    TTY and no config → the setup wizard; TTY with a config → the main
+    screen.  Otherwise there is nothing interactive to do: without a
+    config the no-config hint plus the init usage goes out with exit
+    code 1; with a config the plain help does.
     """
     try:
         cfg = load_config()
     except ConfigError:
         cfg = None
-    if sys.stdin.isatty() and cfg is None:
-        return cmd_setup(None)
+    if sys.stdin.isatty():
+        from gwb.tui.runner import run_main, run_setup
+
+        if cfg is None:
+            return cmd_setup(None)
+        return run_main(cfg, config_dir())
     if cfg is None:
         print_lang("cli.no_config")
         print()
