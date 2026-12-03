@@ -1,0 +1,247 @@
+# gemini-win-bridge（Windows 原生 Gemini 本地助手）
+
+[English](README.md) | [中文](README.zh-CN.md)
+
+Windows 原生 MCP 服务：让网页版 Gemini 读写本地文件、在工作区内运行命令。
+远程连接支持三种方式（Tailscale、Cloudflare 快速隧道、自有公网地址）；所有危险命令
+必须经 owner 批准后才会执行。
+
+[← 返回英文版](README.md)
+
+## 功能特性
+
+- **12 个 MCP 工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、
+  `grep_search`、`find_by_name`、`run_command`、`manage_task`、`execute`、
+  `poll_execution`、`cancel_execution`、`server_info`。
+- **工作区白名单 + 敏感路径黑名单**：文件工具只碰配置的工作区根目录，凭据目录
+  （`.ssh`、`.aws` 等）一律拒绝。
+- **危险命令拦截（Git Bash / PowerShell / cmd 三套语法）**：按 shell 完整解析
+  命令行（而非字符串搜索），覆盖包装器、变量展开与嵌套 shell。
+- **owner 审批页 `/web`**：被拦截的命令生成待审批项，owner 在浏览器里批准，
+  模型用 `Confirm=true` 重试。
+- **会话写认领 + 审计**：两个会话不会写同一路径；最近 200 次工具调用留痕。
+- **Code Mode（`execute`）**：带工具回调的沙箱 Python 片段，用于多文件批量操作。
+- **远程连接的 OAuth 2.1**：动态客户端注册 + 口令授权页，无需外部身份提供商。
+- **交互式 TUI 向导 + 单文件 exe**：一条 `gwb` 命令完成配置；发布版 exe 无需
+  安装 Python。
+
+## 要求
+
+- Windows 11（Windows 10 亦可）。
+- Python 3.12+：仅源码安装需要；发布版 exe 自带运行时。
+- Git for Windows：提供命令工具默认使用的 `git-bash` shell。
+- 可选（远程访问）：[Tailscale](https://tailscale.com) 或
+  [cloudflared](https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/install-and-setup/installation/)。
+
+## 安装
+
+**A）下载 Release（推荐）**
+
+1. 从 GitHub Releases 页面下载 `gwb-windows-x86_64.exe`。
+2. 改名为 `gwb.exe`，放到 `PATH` 里的某个目录。
+3. exe 未签名，首次运行会出现 SmartScreen 警告：点「更多信息」→「仍要运行」。
+
+**B）源码安装**
+
+```
+pip install git+https://github.com/<owner>/gemini-win-bridge
+```
+
+或使用 uv：
+
+```
+uv tool install git+https://github.com/<owner>/gemini-win-bridge
+```
+
+需要 Python 3.12+ 与 `PATH` 中的 Git for Windows。
+
+## 快速开始
+
+1. 无参数运行 `gwb` 进入向导，或无头一步到位：
+
+   ```
+   gwb init --workspace D:\code --connect local
+   ```
+
+   首次运行会打印生成的 **owner 口令**——仅显示一次，请立即保存。
+
+2. 环境自检：
+
+   ```
+   gwb doctor
+   ```
+
+   全绿即可。`local` 模式下隧道二进制缺失无妨，只有远程模式才需要。
+
+3. 启动服务：
+
+   ```
+   gwb serve
+   ```
+
+   会打印 MCP 地址（local 模式：`http://127.0.0.1:7676/mcp`）与审批页
+   （`http://127.0.0.1:7676/web`）。
+
+4. 在 Gemini 注册连接器：打开 `gemini.google.com/customize/connectors`，
+   新建连接器，粘贴 MCP 地址，**Client ID / Secret 留空**；授权页打开后粘贴
+   owner 口令。
+
+5. 在 Gemini 对话中用 `@` 提及连接器，开始干活。
+
+## 连接模式
+
+| 模式 | 监听 | 公网地址 | 说明 |
+|------|------|----------|------|
+| `local` | `127.0.0.1` | 无，无 OAuth | 供同机本地 MCP 客户端使用 |
+| `tailscale` | `127.0.0.1` | `tailscale funnel --bg --yes <端口>` → `https://<DNSName>/mcp` | 需在 Tailscale 管理后台开启 Funnel 与 HTTPS 证书；地址稳定 |
+| `cloudflare` | `127.0.0.1` | `cloudflared tunnel --url http://127.0.0.1:<端口>` → `https://*.trycloudflare.com/mcp` | trycloudflare 地址每次重启都会变，需更新连接器 |
+| `public` | `0.0.0.0` | `publicBaseUrl`（必填、`https://`） | 自备反向代理与证书 |
+
+Google 按 hostname 绑定连接器：同一 hostname 只能挂一个。`serve` 打印出新的
+公网主机名时，请先在 Gemini 里删除旧注册再重新注册。
+
+## 配置
+
+查看、定位或修改 `config.json`：
+
+```
+gwb config show
+gwb config path
+gwb config set shell=powershell
+```
+
+| 键 | 默认值 | 含义 |
+|----|--------|------|
+| `workspace` | 用户主目录 | 允许的工作区根目录；可重复（`gwb init --workspace A --workspace B`） |
+| `connect` | `local` | `local` / `tailscale` / `cloudflare` / `public` |
+| `listenPort` | `7676` | 起始端口；被占用时向上最多试 10 个 |
+| `listenHost` | `127.0.0.1` | 监听地址（`public` 模式固定 `0.0.0.0`） |
+| `publicBaseUrl` | 空 | `connect=public` 时必填，必须 `https://` |
+| `shell` | `git-bash` | `run_command` 使用的 shell：`git-bash` / `powershell` / `cmd` |
+| `language` | 自动 | 界面语言：`en` / `zh` |
+| `holdMs` | `45000` | `manage_task` 等待运行中任务的时长（500–55000） |
+
+所有数据都在 `%USERPROFILE%\.gemini-win-bridge`（可用环境变量 `GWB_CONFIG_DIR`
+覆盖）：`config.json`、`auth.json`（owner 口令哈希）、`clients.json`（已注册的
+OAuth 客户端）与 `server.pid`（运行中的实例）。
+
+## 命令参考
+
+| 命令 | 一句话说明 |
+|------|------------|
+| `gwb` | 无参数：交互式安装向导（需要 TTY） |
+| `gwb init [--workspace 目录] [--connect 模式] ...` | 写入 `config.json` 并打印注册步骤 |
+| `gwb setup` | 显式运行安装向导 |
+| `gwb doctor` | 运行环境健康检查 |
+| `gwb password [--set 值]` | 生成或设置 owner 口令 |
+| `gwb url` | 打印当前模式对应的 MCP 地址 |
+| `gwb status` | 报告运行中的服务（pid、端口、地址） |
+| `gwb stop` | 停止运行中的服务及其进程树 |
+| `gwb config show\|path\|set 键=值` | 查看或修改 `config.json` |
+| `gwb serve [--port N] [--no-tunnel]` | 启动 MCP 服务（本地或隧道） |
+| `gwb stdio` | 以 stdio 模式运行 MCP 服务（本地客户端） |
+
+## 工具一览
+
+| 工具 | 一句话说明 |
+|------|------------|
+| `read_file` | 读取文本或二进制文件片段（单次最多 800 行 / 45 KB；图片内联） |
+| `write_file` | 新建、覆盖（原子写）或追加文件 |
+| `edit_file` | 精确匹配替换，保留原换行风格与 BOM |
+| `list_dir` | 列出单个目录（最多 500 项） |
+| `grep_search` | 文本或正则搜索（最多 100 个命中） |
+| `find_by_name` | 文件名通配搜索（最多 100 个命中） |
+| `run_command` | 运行 shell 命令：等待窗口、后台任务与输入 |
+| `manage_task` | 后台任务的状态、输出、输入或终止 |
+| `execute` | Code Mode：带工具回调的沙箱 Python 片段 |
+| `poll_execution` | 获取 Code Mode 执行的日志与结果 |
+| `cancel_execution` | 取消运行中的 Code Mode 执行 |
+| `server_info` | 报告服务版本、公网地址与工作区根目录 |
+
+## 安全模型
+
+**工作区白名单。** 文件工具把每个路径归一化为真实形态（符号链接、junction、
+8.3 短名、subst 盘符、`\\?\` 前缀与大小写花招都会被归一），拒绝工作区之外的
+一切路径；相对路径一律拒绝。
+
+**敏感路径黑名单。** 以下位置永不可读写，即使位于工作区根目录内：`.ssh`、
+`.gnupg`、`.aws`、`.kube`、`.docker`、`.gemini`、`.azure`、`.password-store`、
+`.config/gh`、`.config/gcloud`、`.config/configstore`、`.config/op`、
+`.local/share/keyrings`、`.netrc`、`.git-credentials`、`.pypirc`、`.npmrc`
+（均在 `%USERPROFILE%` 下），外加 `%APPDATA%\Microsoft\Credentials`、
+`%LOCALAPPDATA%\Microsoft\Credentials` 与本程序配置目录本身。
+
+**危险命令。** 按配置的 shell 解析命令行并匹配规则表：递归删除（`rm -rf`、
+`Remove-Item -Recurse`、`del /s /q` 及 PowerShell 别名 `ri`/`rm`/`rd`/`del`/
+`erase`）、磁盘工具（`mkfs`、`format`、`diskpart`、`Format-Volume`）、电源
+（`shutdown`、`Stop-Computer`）、git 危险操作（`git reset --hard`、
+`git clean -f`、`git push --force`、配置/环境注入）与动态执行（`find -exec`、
+`xargs`、`Invoke-Expression`）。编码或嵌套变形（`powershell
+-EncodedCommand`、bash 内的 `cmd /c ...`）会被解码后再按目标 shell 解析。
+规则表无法穷举所有写法，详见 `docs/acceptance.md` 的已知限制。
+
+**审批流程。** 被拦截的命令返回一个待审批 id；owner 在 `/web` 页（用 owner
+口令登录）批准或拒绝。批准 5 分钟内有效、仅对该命令字符串、一次性消费：模型
+用同一命令加 `Confirm=true` 重试。
+
+**stdio 模式。** 没有 HTTP 服务与审批页，危险命令永远不可用；拒绝信息会说明
+原因并建议改用 `gwb serve`。
+
+**审计。** 最近 200 次工具调用（名称、参数、结果、截断后的输出）保存在内存并
+显示在 `/web` 页。
+
+## 自启（可选，默认关闭）
+
+gwb 不会自行注册任何开机项。如需登录时启动服务，自行创建计划任务：
+
+```
+schtasks /create /tn "gwb serve" /tr "\"C:\path\to\gwb.exe\" serve" /sc onlogon
+```
+
+说明：服务是被计划任务拉起的普通前台进程，控制台输出不可见。`gwb stop` 可像
+任何实例一样停止它。删除该任务：
+
+```
+schtasks /delete /tn "gwb serve" /f
+```
+
+## 故障排查
+
+- **`doctor` 全绿但 Gemini 连不上**：Google 按 hostname 绑定连接器。该主机名
+  已挂另一个连接器时会返回 401——先在 `gemini.google.com/customize/connectors`
+  删除旧注册，再重新注册。
+- **隧道模式重启后 401**：token 仅保存在内存；服务重启后 Gemini 需重新授权
+  一次（在授权页再粘一次 owner 口令）。已知限制。
+- **`port taken`**：serve 会从 `listenPort` 起向上自动换端口（最多试 10 个）；
+  实际端口以 `gwb status` 为准，固定端口用 `gwb config set listenPort=<n>`。
+- **Code Mode `SnippetRejected`**：片段只能使用白名单内建名；`await` 只能用在
+  `tools.<名>(...)` 调用内；禁止 `import`；用 f-string，禁用 `str.format` 系列；
+  预注入名字（`tools`、`json`、`print`）不可重绑定。
+- **超长路径仍然失败**：exe manifest 已声明 `longPathAware`，但系统策略也要
+  允许：把 `HKLM\SYSTEM\CurrentControlSet\Control\FileSystem` 下的
+  `LongPathsEnabled` 设为 1（或经组策略开启）并重启。
+- **隧道二进制缺失**：`doctor` 会给出对应的 winget 安装命令；gwb 绝不自动
+  安装。
+- **`shell=powershell` 下的守护进程命令**：PowerShell 会忽略 detach 标志，
+  `IsDaemon=true` 退化为普通运行；默认 `git-bash` 不受影响。
+
+## 卸载
+
+1. `gwb stop`（若服务在运行）。
+2. 删除 `%USERPROFILE%\.gemini-win-bridge`（配置、口令哈希、OAuth 客户端与
+   审计日志）。
+3. 删除 `gwb.exe`，或 `pip uninstall gemini-win-bridge` /
+   `uv tool uninstall gemini-win-bridge`。
+4. 如配置过自启：`schtasks /delete /tn "gwb serve" /f`。
+
+## 开发
+
+```
+uv sync
+uv run pytest -q
+uv run python scripts/build_exe.py
+uv run python scripts/smoke_exe.py dist/gwb.exe
+```
+
+测试套件全部在 Windows 上运行（目标平台）；CI 在 `windows-latest` 上依次执行
+test → build → release。许可证：MIT——见 [LICENSE](LICENSE)。
