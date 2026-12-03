@@ -2,12 +2,13 @@
 
 main() is the console entry point.  Everything that runs without the
 server process lives here: init/config/doctor/password/url/status/stop
-plus the single-instance pid file.  ``serve`` (local lifecycle) and
-``stdio`` are real; the tunnel half of serve and the Textual wizard
-(Task 28) arrive later.  A ``--code-mode-worker`` first argument jumps
-straight into the Code Mode worker before any argument parsing: the
-frozen build re-execs itself that way
-(gwb.codemode.manager), and nothing else may touch stdio first.
+plus the single-instance pid file.  ``serve`` is the full local and
+remote lifecycle — tunnel included (Task 27) — and ``stdio`` speaks
+the line protocol; the Textual wizard (Task 28) arrives later.  A
+``--code-mode-worker`` first argument jumps straight into the Code
+Mode worker before any argument parsing: the frozen build re-execs
+itself that way (gwb.codemode.manager), and nothing else may touch
+stdio first.
 """
 
 from __future__ import annotations
@@ -15,11 +16,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import logging
 import os
 import subprocess
 import sys
 import time
-from urllib.parse import urlparse
 
 from gwb.auth import owner
 from gwb.auth.provider import BridgeProvider
@@ -42,6 +43,8 @@ from gwb.i18n import t
 from gwb.server.http_app import build_http_app, pick_port, serve_http
 from gwb.server.stdio_app import run_stdio
 from gwb.single_instance import clear_pid, is_pid_alive, read_pid, stop_process, write_pid
+from gwb.tunnels.base import TunnelError
+from gwb.tunnels.manager import funnel_off_for, start_tunnel
 from gwb.web.cookies import new_csrf_secret
 from gwb.web.oauth_pages import oauth_routes
 from gwb.web.pages import web_routes
@@ -119,7 +122,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("stop", help="stop the running server")
     p.set_defaults(func=cmd_stop)
 
-    p = sub.add_parser("serve", help="start the MCP server (local mode)")
+    p = sub.add_parser("serve", help="start the MCP server (local or tunneled)")
     p.add_argument("--port", type=int, metavar="N")
     p.add_argument("--no-tunnel", action="store_true")
     p.set_defaults(func=cmd_serve)
@@ -287,14 +290,9 @@ def cmd_stop(args) -> int:
         return 1
     if info.get("connect") == "tailscale":
         # Best-effort funnel teardown: a hard-killed serve cannot run
-        # its own cleanup (§5.10).  Task 27 replaces this raw call
-        # with tunnels.funnel_off_for.
-        try:
-            subprocess.run(
-                ["tailscale", "funnel", "off"], capture_output=True, check=False
-            )
-        except OSError:
-            pass
+        # its own cleanup (§5.10), so stop closes the funnel it must
+        # have opened — even when config.json changed since it started.
+        funnel_off_for(Config(connect="tailscale"))
     clear_pid(_pid_path())
     print_lang("cli.stopped")
     return 0
@@ -350,30 +348,35 @@ async def _serve_async(args) -> int:
     # The real port reaches every URL the tools report (W-10).
     ctx.port = port
     ctx.web_base = f"http://127.0.0.1:{port}/web"
-    # --- remote modes (Task 26) -----------------------------------------
-    # 'public' knows its base URL from config.json (parse_config already
-    # rejects a non-https publicBaseUrl); tailscale and cloudflare need
-    # their tunnel, which arrives in Task 27.
-    public_url = None
-    if cfg.connect == "public":
-        public_url = cfg.public_base_url
-    elif cfg.connect in ("tailscale", "cloudflare"):
-        # Task 27 placeholder: the tunnel startup that produces a public
-        # URL goes here.  Until then the server serves loopback-only.
-        print(
-            "tunnel integration arrives with Task 27; "
-            "serving loopback-only until then",
-            file=sys.stderr,
-        )
-    if public_url:
-        ctx.public_url = public_url.rstrip("/")
+    # --- the public side (Tasks 26 + 27) ---------------------------------
+    # The tunnel comes up before the pid file is written: a missing
+    # binary or a daemon that refuses to answer leaves no pid record
+    # and no half-open funnel behind — just the message plus its
+    # winget hint, and exit code 1 (design §5.11: port → tunnel →
+    # app → listen; the tunnel URL is only known once it is up).
+    try:
+        tunnel = await start_tunnel(cfg, port)
+    except TunnelError as e:
+        print(e.message, file=sys.stderr)
+        if e.hint:
+            print(f"hint: {e.hint}", file=sys.stderr)
+        return 1
+    public_url = tunnel.url if tunnel is not None else None
+    hostname = tunnel.hostname if tunnel is not None else None
+    # The issuer is the public root without "/mcp": the OAuth
+    # endpoints and the consent page hang off it (the provider builds
+    # "{issuer}/web/authorize"), while public_url is the full MCP
+    # endpoint the owner pastes into the Gemini connector.
+    issuer_url = _issuer_url(public_url)
+    if issuer_url:
+        ctx.public_url = issuer_url
     write_pid(
         _pid_path(),
         {
             "pid": os.getpid(),
             "port": port,
             "connect": cfg.connect,
-            "public_url": public_url,
+            "public_url": issuer_url,
             "started": time.time(),
         },
     )
@@ -384,7 +387,8 @@ async def _serve_async(args) -> int:
     # Remote modes add the OAuth authorization server (Task 26): the
     # provider persists its clients in the config dir, the consent page
     # shares the console's password and throttle (its failures count
-    # under their own "oauth:<ip>" key).
+    # under their own "oauth:<ip>" key), and the tunnel's hostname
+    # joins the DNS-rebinding allowlist (§2.7).
     owner_hash = owner.load_owner_hash(config_dir())
     throttle = LoginThrottle()
     routes = web_routes(
@@ -394,23 +398,22 @@ async def _serve_async(args) -> int:
         csrf_secret=new_csrf_secret(),
         throttle=throttle,
     )
-    if public_url:
+    provider = None
+    if issuer_url:
         provider = BridgeProvider(config_dir() / "clients.json")
-        provider.set_issuer(public_url)
+        provider.set_issuer(issuer_url)
         routes = routes + oauth_routes(
             provider, cfg, owner_hash=owner_hash, throttle=throttle
         )
-        app = build_http_app(
-            ctx,
-            cfg,
-            issuer_url=public_url,
-            provider=provider,
-            hostnames=[urlparse(public_url).hostname],
-            extra_routes=routes,
-        )
-    else:
-        app = build_http_app(ctx, cfg, extra_routes=routes)
-    _banner(port, public_url)
+    app = build_http_app(
+        ctx,
+        cfg,
+        issuer_url=issuer_url,
+        provider=provider,
+        hostnames=[hostname] if hostname else [],
+        extra_routes=routes,
+    )
+    _banner(cfg, port, public_url)
     try:
         await serve_http(app, cfg, port, _on_listening(cfg))
     finally:
@@ -420,7 +423,17 @@ async def _serve_async(args) -> int:
         await terminate_all(ctx)
         if ctx.executions is not None:
             await ctx.executions.shutdown()
-        # Task 27 stops the tunnel here.
+        # The tunnel goes down with the server: the funnel would keep
+        # pointing 443 at a dead port, and a quick tunnel's child is
+        # ours to reap.  A stop that fails is logged, never raised —
+        # shutdown must always finish.
+        if tunnel is not None:
+            try:
+                tunnel.stop()
+            except Exception:
+                logging.getLogger(__name__).warning(
+                    "the tunnel could not be stopped", exc_info=True
+                )
     return 0
 
 
@@ -448,14 +461,51 @@ def cmd_setup(args) -> int:
 # --- Internal helpers --------------------------------------------------------
 
 
-def _banner(port: int, public_url: str | None) -> None:
-    """The serve banner (stderr — stdout stays parseable for scripts)."""
+def _issuer_url(public_url: str | None) -> str | None:
+    """The authorization-server issuer: the public root, no "/mcp".
+
+    Every tunnel's ``url`` is the full MCP endpoint, but the OAuth
+    server and the consent page live at the root (provider.authorize
+    returns ``{issuer}/web/authorize``), so the "/mcp" suffix comes
+    off before the issuer is recorded anywhere.
+    """
+    if not public_url:
+        return None
+    base = public_url.rstrip("/")
+    return base[: -len("/mcp")] if base.endswith("/mcp") else base
+
+
+def _bold(text: str) -> str:
+    """*text* in ANSI bold, but only when stderr can render it.
+
+    Redirected output (logs, tests) must stay clean of escape codes.
+    """
+    if sys.stderr.isatty():
+        return f"\x1b[1m{text}\x1b[0m"
+    return text
+
+
+def _banner(cfg: Config, port: int, public_url: str | None) -> None:
+    """The serve banner (stderr — stdout stays parseable for scripts).
+
+    Local addresses first, then the public one in bold: it is the line
+    the owner copies into the Gemini connector.  The cloudflare mode
+    warns that the address is regenerated on every restart, every
+    remote mode warns about the hostname binding, and the OAuth steps
+    say what to paste and where the password goes.
+    """
     lines = [
         f"MCP:    http://127.0.0.1:{port}/mcp",
         f"Web:    http://127.0.0.1:{port}/web (approvals and tasks)",
     ]
     if public_url:
-        lines.append(f"Public: {public_url.rstrip('/')}/mcp")
+        lang = cfg.language
+        lines.append(f"Public: {_bold(public_url)}")
+        if cfg.connect == "cloudflare":
+            lines.append(f"Note:   {t('serve.tunnel_url', lang)}")
+        if cfg.is_remote():
+            lines.append(f"Note:   {t('serve.hostname_binding', lang)}")
+        lines.append(f"OAuth:  {t('serve.oauth_steps', lang, url=public_url)}")
     lines.append("Stop:   Ctrl+C or 'gwb stop'")
     print("\n".join(lines), file=sys.stderr)
 
