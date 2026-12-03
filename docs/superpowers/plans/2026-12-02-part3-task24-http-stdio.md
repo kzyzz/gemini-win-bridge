@@ -12,7 +12,7 @@
 - `Server.run(read_stream, write_stream, initialization_options, raise_exceptions=False)`；`Server.create_initialization_options()`；`mcp.server.stdio.stdio_server()`
 - `mcp.client.streamable_http.streamable_http_client(url, *, http_client: httpx2.AsyncClient | None = None, ...)`（2.x 依赖 `httpx2`，含 `httpx2.ASGITransport`）
 
-**Files:** Create `src/gwb/server/http_app.py`, `src/gwb/server/stdio_app.py`, `tests/test_http_app.py`, `tests/test_serve_e2e.py`; Modify `src/gwb/cli.py`（`cmd_serve`/`cmd_stdio`）, `src/gwb/context.py`（`make_context`）, `pyproject.toml`（dev 依赖 `httpx2`）
+**Files:** Create `src/gwb/server/http_app.py`, `src/gwb/server/stdio_app.py`, `tests/test_http_app.py`, `tests/test_serve_e2e.py`; Modify `src/gwb/cli.py`（`cmd_serve`/`cmd_stdio`）, `src/gwb/context.py`（`make_context`）, `pyproject.toml`（dev 依赖 `httpx2`；并把 `uvicorn` 从传递依赖转为直接依赖）
 
 ### 接口：`src/gwb/context.py` 追加
 
@@ -47,7 +47,7 @@
 6. `app = build_http_app(ctx, cfg, extra_routes=web_routes(ctx, cfg))`（Task 25 注入；本任务先 `None`）
 7. 打印横幅（stderr）：MCP 本地地址 `http://127.0.0.1:{port}/mcp`、`/web` 审批页地址、`public_url`（有则打印）、停止方式 `Ctrl+C` 或 `gwb stop`
 8. `await serve_http(app, cfg, port, on_listening)`：`on_listening` 在真实 uvicorn 就绪后由后台线程打印 `serve.listening`（stdout，一行 JSON `{"port":..., "url":...}` 便于脚本解析）
-9. `finally`：`clear_pid`；`ctx.sessions` 中所有任务 `kill`（Task 11/19 的 `terminate_all(ctx)`）；`ctx.executions` 非空则 `shutdown()`；（Task 27）`tunnel.stop()`
+9. `finally`：`clear_pid`；`ctx.sessions` 中所有任务 `kill`（Task 11/19 的 `terminate_all(ctx)`）；`ctx.executions` 非空则 `shutdown()`（Task 24 在 ExecutionManager 上新增 `shutdown()`：取消所有运行中的 execution 并等待收尾）；（Task 27）`tunnel.stop()`
 
 `cmd_stdio(args)`：`cfg` 不存在 → stderr 提示后返回 1；`ctx = make_context(cfg, dangerous_ok=False)`；`run_stdio(ctx)`；返回 0
 
@@ -73,7 +73,7 @@ fixture `client`（async）：`cfg = Config(workspace=[ws])`，`ctx = make_conte
 
 - [ ] `test_serve_lifecycle`：`tmp` 配置目录写 `config.json`（`connect=local`，`listenPort` 为 `pick_port` 选出的空闲端口）；`Popen([sys.executable, "-m", "gwb", "serve"], env={..., "GWB_CONFIG_DIR": tmp}, stdout=PIPE, stderr=PIPE, text=True)`；轮询 `server.pid` 出现且 `is_pid_alive`（上限 15 s）；用真实 `streamable_http_client("http://127.0.0.1:{port}/mcp")` 连接：`initialize`、`list_tools` 12 个、`call_tool("server_info")` 成功；随后 `main(["stop"])` → 返回 0；`Popen.wait(10)` 退出；pid 文件已删；端口可重新 `bind`
 - [ ] `test_second_instance_exits`：服务运行中再 `Popen` 第二个 `serve` → 15 s 内退出且 stderr 含 `already running`（或 `cli.already_running` 的英文文案）；第一个仍在运行；最后 `stop`
-- [ ] `test_stdio_roundtrip`（W-05）：`Popen([sys.executable, "-m", "gwb", "stdio"], env=...)`，stdin/stdout 二进制管道；写一行 `initialize` JSON-RPC（`"params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}`）→ 读到一行含 `"serverInfo"` 的响应且 `serverInfo.name == "gemini-win-bridge"`；写 `notifications/initialized`；写 `tools/list` → 一行含 `"read_file"`；写 `tools/call` `run_command` `{"Command": "cmd /c del /q C:\\x.txt"}` → 响应 `isError` 为真且文本含「stdio」（W-06：危险命令在 stdio 永不可用）；关闭 stdin → 进程 10 s 内退出
+- [ ] `test_stdio_roundtrip`（W-05）：`Popen([sys.executable, "-m", "gwb", "stdio"], env=...)`，stdin/stdout 二进制管道；写一行 `initialize` JSON-RPC（`"params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}`）→ 读到一行含 `"serverInfo"` 的响应且 `serverInfo.name == "gemini-win-bridge"`；写 `notifications/initialized`；写 `tools/list` → 一行含 `"read_file"`；写 `tools/call` `run_command` `{"CommandLine": "cmd /c del /s /q C:\\x", "toolSummary": "t"}` → 响应 `isError` 为真且文本含「stdio」（W-06：危险命令在 stdio 永不可用；`del /q` 无 `/s` 属安全形态不会被拦）；关闭 stdin → 进程 10 s 内退出
 - [ ] `test_stdio_stdout_is_json_only`：`asyncio.run` 内用 `anyio.create_memory_object_stream` 造两对流，`monkeypatch.setattr("gwb.server.stdio_app.stdio_server", ...)` 使其 `async with` 产出这两对流（stdin 侧预放 `initialize` 请求）；运行 `run_stdio_async(ctx)`；断言 stdout 流读到的每条消息都是 `JSONRPCMessage`（`jsonrpc_message_adapter`/`pydantic` 校验通过），且没有任何 `print` 文本混入
 
 **验收：** `uv run pytest tests/test_http_app.py tests/test_serve_e2e.py -q` 全绿；手工：`gwb serve` 后浏览器打开 `http://127.0.0.1:7676/healthz` 显示 JSON。提交 `feat: Streamable HTTP and stdio transports with local serve lifecycle`。
