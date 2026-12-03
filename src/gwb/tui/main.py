@@ -4,6 +4,11 @@ Shows the local and public MCP addresses plus the /web console URL,
 streams a spawned ``gwb serve`` subprocess into a RichLog, and offers
 start/stop/edit/password/quit.  Any failure of the textual app itself
 is handled by :mod:`gwb.tui.runner`, never here.
+
+The serve child never writes into a pipe this app owns: its output
+goes to a temp log file that an async tailer streams into the RichLog.
+Closing the TUI therefore never breaks the child's stdout — "keep
+running in background" stays safe on Windows.
 """
 
 from __future__ import annotations
@@ -12,6 +17,7 @@ import asyncio
 import os
 import subprocess
 import sys
+import tempfile
 
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
@@ -23,7 +29,7 @@ from gwb.cli import _mcp_url
 from gwb.config import Config, parse_config, save_config
 from gwb.i18n import t
 from gwb.single_instance import clear_pid, is_pid_alive, read_pid, stop_process
-from gwb.tui.wizard import SetupWizard
+from gwb.tui.wizard import WizardScreen
 from gwb.tunnels.manager import funnel_off_for
 
 
@@ -68,7 +74,7 @@ class _TokenScreen(ModalScreen[None]):
     def compose(self) -> ComposeResult:
         with Vertical(id="box"):
             yield Label(t("tui.token_shown", self._lang, token=self._token))
-            yield Button("OK", id="ok")
+            yield Button(t("tui.ok", self._lang), id="ok")
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "ok":
@@ -124,9 +130,9 @@ class GwbMain(App[None]):
         else:
             url, missing = _mcp_url(self.cfg)
             if self.cfg.connect == "local":
-                public_line = "- (local mode has no public address)"
+                public_line = t("tui.local_no_public", lang)
             else:
-                public_line = url or t(missing or "cli.not_running", lang)
+                public_line = url or t(missing or "tui.not_running", lang)
         web = f"http://127.0.0.1:{self.cfg.listen_port}/web"
         return (
             f"MCP:  {local}\n"
@@ -154,20 +160,36 @@ class GwbMain(App[None]):
 
     # --- start ------------------------------------------------------------------
 
-    async def _pump(self) -> None:
-        """Stream the serve subprocess output into the RichLog."""
-        proc = self.proc
-        assert proc is not None and proc.stdout is not None
-        while True:
-            line = await proc.stdout.readline()
-            if not line:
-                break
-            text = line.decode("utf-8", "replace").rstrip("\n")
-            self.call_soon(self._log, text)
-        code = await proc.wait()
-        self._log(f"exit code: {code}")
-        self.proc = None
-        self.call_soon(self.refresh_status)
+    async def _pump(self, proc: asyncio.subprocess.Process, path) -> None:
+        """Tail the serve child's log file into the RichLog.
+
+        The child writes to *path* (its own inherited handle), not to a
+        pipe this app owns, so a TUI exit can never break its stdout:
+        the tailer simply stops reading and the file is removed once
+        the child is reaped.  Widget writes go through ``call_later``
+        so they land on textual's message loop like any other event.
+        """
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as tail:
+                while True:
+                    line = tail.readline()
+                    if line:
+                        self.call_later(self._log, line.rstrip("\n"))
+                        continue
+                    if proc.returncode is not None:
+                        break
+                    await asyncio.sleep(0.2)
+            code = await proc.wait()
+            self.call_later(
+                self._log, t("tui.exit_code", self.cfg.language, code=code)
+            )
+        finally:
+            self.proc = None
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            self.call_later(self.refresh_status)
 
     async def _do_start(self) -> None:
         if self._server_running():
@@ -176,14 +198,20 @@ class GwbMain(App[None]):
             argv = [sys.executable, "serve"]
         else:
             argv = [sys.executable, "-m", "gwb", "serve"]
-        self.proc = await asyncio.create_subprocess_exec(
-            *argv,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            cwd=os.getcwd(),
-        )
+        # The child's stdout/stderr must not be a pipe this app owns:
+        # closing our end on exit would break the child's next write on
+        # Windows.  A temp log file keeps the child safe for a
+        # background exit and still feeds the RichLog via the tailer.
+        fd, log_path = tempfile.mkstemp(prefix="gwb-serve-", suffix=".log")
+        with os.fdopen(fd, "w", encoding="utf-8") as sink:
+            self.proc = await asyncio.create_subprocess_exec(
+                *argv,
+                stdout=sink,
+                stderr=subprocess.STDOUT,
+                cwd=os.getcwd(),
+            )
         self._log(f"$ {' '.join(argv)}")
-        asyncio.get_running_loop().create_task(self._pump())
+        asyncio.get_running_loop().create_task(self._pump(self.proc, log_path))
         self.refresh_status()
 
     # --- stop -------------------------------------------------------------------
@@ -200,14 +228,20 @@ class GwbMain(App[None]):
     # --- edit / password / quit ---------------------------------------------------
 
     async def _do_edit(self) -> None:
-        # textual 8.2.8 has no push_app/dismissal events: push_screen
-        # with a result callback is the same flow.
-        self.push_screen(SetupWizard(prefill=self.cfg.to_json()), self._on_wizard_result)
+        self.push_screen(
+            WizardScreen(prefill=self.cfg.to_json()), self._on_wizard_result
+        )
 
     def _on_wizard_result(self, result: dict | None) -> None:
-        """The pushed wizard finished; persist a non-None result."""
+        """The wizard screen finished; persist and adopt a non-None result.
+
+        ``self.cfg`` is updated (not just the disk), so the banner's
+        addresses reflect the saved settings immediately.
+        """
         if result is not None:
-            save_config(parse_result(result))
+            cfg = parse_config(result)
+            save_config(cfg)
+            self.cfg = cfg
             self.refresh_status()
 
     async def _do_password(self) -> None:
@@ -227,9 +261,15 @@ class GwbMain(App[None]):
         else:
             self.exit()
 
-    def _on_quit_choice(self, stop_first: bool | None) -> None:
+    async def _on_quit_choice(self, stop_first: bool | None) -> None:
+        """Finish quitting: stop the server first when asked, then exit.
+
+        Awaiting the stop matters because ``self.exit()`` tears the app
+        down; the stop's taskkill and funnel cleanup must complete
+        before the process goes away, or "stop and exit" would only stop.
+        """
         if stop_first:
-            asyncio.get_running_loop().create_task(self._do_stop())
+            await self._do_stop()
         self.exit()
 
     # --- events --------------------------------------------------------------------

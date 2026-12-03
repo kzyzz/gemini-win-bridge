@@ -7,6 +7,7 @@ tmp_path in every test, exactly like the CLI tests.
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 import re
@@ -65,7 +66,11 @@ async def test_wizard_public_mode_requires_https(tmp_path):
         app.query_one("#save").press()
         await pilot.pause()
         assert app.return_value is None
-        assert "https://" in app.error_text
+        # tui.https_bad, pinned literally (en table value)
+        assert (
+            app.error_text
+            == "Public base URL must start with https:// (got {url}).".format(url="")
+        )
         app.query_one("#base_url").value = "https://x.example"
         app.query_one("#workspace").value = str(tmp_path)
         await pilot.pause()
@@ -74,6 +79,35 @@ async def test_wizard_public_mode_requires_https(tmp_path):
         assert app.return_value["publicBaseUrl"] == "https://x.example"
         assert app.return_value["connect"] == "public"
         assert app.return_value["workspace"] == [str(tmp_path)]
+
+
+async def test_wizard_prefill_presses_the_saved_mode(tmp_path):
+    # The edit flow prefills an existing config: the saved connect mode
+    # must be the pressed radio and survive the RadioSet's mount-time
+    # auto-select (textual selects the first button), so the same mode
+    # is shown and saved back.
+    from textual.widgets import RadioButton
+
+    for mode in ("tailscale", "cloudflare", "public"):
+        prefill = {
+            "connect": mode,
+            "language": "en",
+            "listenPort": 7676,
+            "workspace": [str(tmp_path)],
+        }
+        if mode == "public":
+            prefill["publicBaseUrl"] = "https://x.example"
+        app = SetupWizard(prefill=prefill)
+        async with app.run_test(size=(80, 44)) as pilot:
+            await pilot.pause()
+            pressed = [b.id for b in app.query(RadioButton) if b.value]
+            assert pressed == [f"opt-{mode}"], (mode, pressed)
+            screen = app.screen
+            app.query_one("#save").press()
+            await pilot.pause()
+            await pilot.pause()
+            assert app.return_value["connect"] == mode
+            assert screen.preview_text  # preview still rendered
 
 
 async def test_wizard_rejects_missing_workspace(tmp_path):
@@ -130,7 +164,8 @@ def test_run_setup_falls_back_on_textual_crash(cfg_dir, tmp_path, tty, monkeypat
     rc = run_setup(cfg_dir)
     err = capsys.readouterr().err
     assert rc == 0
-    assert "tui.fallback" in err or "fallback" in err
+    # the fallback marker line, pinned literally
+    assert "tui.fallback: RuntimeError: boom" in err
     assert "RuntimeError: boom" in err
 
 
@@ -194,6 +229,135 @@ async def test_main_screen_addresses_and_password(cfg_dir, tmp_path):
         await pilot.pause()
         assert (cfg_dir / "auth.json").is_file()
         # #start is deliberately not clicked: no server in tests
+
+
+async def test_edit_opens_wizard_and_save_updates_banner(cfg_dir, tmp_path):
+    # The Critical fix: #edit must push the wizard *screen* (an App
+    # cannot be pushed), and a valid save must update self.cfg — so the
+    # banner reflects the saved port immediately, not stale settings.
+    from textual.screen import Screen
+    from textual.widgets import Static
+
+    from gwb.tui.wizard import WizardScreen
+
+    (tmp_path / "ws").mkdir()
+    _write_config(cfg_dir, tmp_path)
+    cfg = Config(workspace=[str(tmp_path / "ws")], language="en")
+    app = GwbMain(cfg, cfg_dir)
+    async with app.run_test(size=(80, 44)) as pilot:
+        await pilot.pause()
+        await pilot.click("#edit")
+        await pilot.pause()
+        # the wizard opened as a pushed Screen, not a dead button
+        assert isinstance(app.screen, WizardScreen)
+        assert isinstance(app.screen, Screen)
+        app.screen.query_one("#port").value = "8000"
+        await pilot.pause()
+        await pilot.click("#save")
+        await pilot.pause()
+        await pilot.pause()
+        # back on the main screen with the new settings live
+        assert not isinstance(app.screen, WizardScreen)
+        assert app.cfg.listen_port == 8000
+        assert "http://127.0.0.1:8000/mcp" in app.address_lines()
+        assert ":8000/mcp" in str(app.query_one("#addr", Static).content)
+        # and persisted to disk
+        data = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        assert data["listenPort"] == 8000
+
+
+async def test_edit_cancel_keeps_config(cfg_dir, tmp_path):
+    (tmp_path / "ws").mkdir()
+    _write_config(cfg_dir, tmp_path)
+    cfg = Config(workspace=[str(tmp_path / "ws")], language="en")
+    app = GwbMain(cfg, cfg_dir)
+    async with app.run_test(size=(80, 44)) as pilot:
+        await pilot.pause()
+        await pilot.click("#edit")
+        await pilot.pause()
+        app.screen.query_one("#port").value = "8000"
+        await pilot.pause()
+        await pilot.click("#cancel")
+        await pilot.pause()
+        await pilot.pause()
+        assert app.cfg.listen_port == 7676
+        data = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+        assert data["listenPort"] == 7676
+
+
+async def test_start_tails_serve_log_and_survives_exit(cfg_dir, tmp_path, monkeypatch):
+    # The background-exit fix: serve's stdout is a temp log file (never
+    # a pipe this app owns), tailed into the RichLog; the child keeps
+    # running after the app exits and its later writes still succeed.
+    import os
+
+    import gwb.tui.main as tui_main
+
+    (tmp_path / "ws").mkdir()
+    _write_config(cfg_dir, tmp_path)
+    cfg = Config(workspace=[str(tmp_path / "ws")], language="en")
+    app = GwbMain(cfg, cfg_dir)
+    writer = tmp_path / "writer.py"
+    log_path = {}
+    writer.write_text(
+        "import os, time\n"
+        "f = open(os.environ['GWB_TEST_LOG'], 'a')\n"
+        "f.write('serve line one\\n')\n"
+        "f.flush()\n"
+        "time.sleep(2)\n"
+        "f.write('serve line two\\n')\n"
+        "f.close()\n",
+        encoding="utf-8",
+    )
+    real_exec = asyncio.create_subprocess_exec
+    real_mkstemp = tui_main.tempfile.mkstemp
+
+    async def fake_exec(*argv, **kw):
+        return await real_exec(
+            sys.executable, str(writer), stdout=kw["stdout"], stderr=kw["stderr"]
+        )
+
+    def fake_mkstemp(*a, **kw):
+        # Re-open with a fresh fd (Windows forbids two handles on one
+        # mkstemp fd) and tell the writer child where the log is.
+        fd, path = real_mkstemp(*a, **kw)
+        os.close(fd)
+        log_path["path"] = path
+        monkeypatch.setenv("GWB_TEST_LOG", path)
+        return os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC), path
+
+    monkeypatch.setattr(tui_main.tempfile, "mkstemp", fake_mkstemp)
+    monkeypatch.setattr(tui_main.asyncio, "create_subprocess_exec", fake_exec)
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        await pilot.click("#start")
+        await pilot.pause()
+        # let the first line land in the log
+        for _ in range(30):
+            await pilot.pause()
+            if "serve line one" in _log_text(app):
+                break
+            await asyncio.sleep(0.1)
+        assert "serve line one" in _log_text(app)
+        proc = app.proc
+        assert proc.returncode is None  # still running
+        app.exit()  # "keep running in background": the app goes away
+    # the child survived the app exit and finished cleanly — its writes
+    # to the log file never broke
+    assert await proc.wait() == 0
+    # and the tailer removed the temp log once the child was reaped
+    for _ in range(30):
+        if not os.path.exists(log_path["path"]):
+            break
+        await asyncio.sleep(0.1)
+    assert not os.path.exists(log_path["path"])
+
+
+def _log_text(app) -> str:
+    from textual.widgets import RichLog
+
+    log = app.query_one("#log", RichLog)
+    return "\n".join(str(line) for line in log.lines)
 
 
 def test_second_ensure_returns_hash_only(cfg_dir):

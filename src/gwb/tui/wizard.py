@@ -1,9 +1,12 @@
 """The first-run setup wizard (design §5.11, Task 28).
 
-A single-screen textual app: language, connect mode, port, workspace
-roots, and — for ``public`` mode — the public base URL, with a live
-preview of the MCP URL.  Saving validates every field; only a fully
-valid result exits the app, and the caller persists it and generates
+The wizard UI is :class:`WizardScreen` — a single modal screen with
+language, connect mode, port, workspace roots, and — for ``public``
+mode — the public base URL, with a live preview of the MCP URL.  The
+same screen serves both entry points: :class:`SetupWizard` runs it as
+a whole app (first-run ``gwb init``), and the main screen pushes it
+for ``#edit``.  Saving validates every field; only a fully valid
+result finishes the screen, and the caller persists it and generates
 the owner password (shown exactly once).
 """
 
@@ -14,6 +17,7 @@ from pathlib import Path
 from textual.app import App, ComposeResult
 from textual.containers import Vertical
 from textual.reactive import reactive
+from textual.screen import ModalScreen, Screen
 from textual.widgets import Button, Input, Label, RadioButton, RadioSet, Select, Static
 
 from gwb.config import DEFAULT_PORT
@@ -36,18 +40,18 @@ def preview_url(connect: str, port: int, base_url: str, machine_hint: str) -> st
     if connect == "local":
         return f"http://127.0.0.1:{port}/mcp"
     if connect == "tailscale":
-        return f"https://<machine>{machine_hint}.ts.net/mcp"
+        return f"https://<machine>.{machine_hint}.ts.net/mcp"
     if connect == "cloudflare":
         return "https://<random>.trycloudflare.com/mcp"
     root = (base_url or "https://<public-host>").rstrip("/")
     return f"{root}/mcp"
 
 
-class SetupWizard(App[dict | None]):
-    """First-run wizard; ``exit(dict)`` with the validated settings."""
+class WizardScreen(ModalScreen[dict | None]):
+    """The wizard form; ``dismiss(dict)`` with the validated settings."""
 
     CSS = """
-    SetupWizard { padding: 0 2; }
+    WizardScreen { padding: 0 2; }
     #error { color: red; height: auto; }
     #preview { color: green; padding-bottom: 1; }
     #buttons { height: auto; align-horizontal: left; }
@@ -61,9 +65,11 @@ class SetupWizard(App[dict | None]):
         super().__init__()
         self._prefill = dict(prefill) if prefill else {}
         # lang is set via the reactive default + compose; assigning the
-        # reactive here would fire watch_lang before any screen exists.
+        # reactive here would fire watch_lang before any widgets exist.
         self.lang = "en"
         self._mode = self._prefill.get("connect") or "local"
+        if self._mode not in _MODES:
+            self._mode = "local"
         self.preview_text = ""
         self.error_text = ""
 
@@ -78,7 +84,7 @@ class SetupWizard(App[dict | None]):
             yield Label(t("tui.connect", self.lang), id="connect-label")
             yield RadioSet(
                 *(
-                    RadioButton(mode, id=f"opt-{mode}")
+                    RadioButton(mode, id=f"opt-{mode}", value=mode == self._mode)
                     for mode in _MODES
                 ),
                 id="connect",
@@ -120,13 +126,28 @@ class SetupWizard(App[dict | None]):
         self.query_one("#base_url", Input).display = public
         self.query_one("#base-url-label", Label).display = public
 
+    def _current_mode(self) -> str:
+        """The connect mode to save: the pressed radio wins.
+
+        ``pressed_button`` is the RadioSet's own bookkeeping, so no
+        mount-time auto-select or event ordering can clobber a
+        prefilled mode; ``_mode`` (kept live by Changed events) is only
+        the fallback for a set with nothing pressed at all.
+        """
+        pressed = self.query_one("#connect", RadioSet).pressed_button
+        if pressed is not None and pressed.id:
+            mode = pressed.id.removeprefix("opt-")
+            if mode in _MODES:
+                return mode
+        return self._mode
+
     # --- reactive language --------------------------------------------------
 
     def watch_lang(self, lang: str) -> None:
         """Re-label everything when the language changes."""
         # Reactive watchers also fire during mount-time initialization,
-        # before the screen stack exists; compose already used the
-        # right language, so there is nothing to do yet.
+        # before the widgets exist; compose already used the right
+        # language, so there is nothing to do yet.
         try:
             title = self.query_one("Label#title", Label)
         except Exception:
@@ -151,9 +172,10 @@ class SetupWizard(App[dict | None]):
         base = self.query_one("#base_url", Input).value.strip()
         machine_hint = self._tailnet_hint()
         self.preview_text = preview_url(self._mode, port, base, machine_hint)
-        self.query_one("#preview", Static).update(
-            f"{t('tui.preview', self.lang)}: {self.preview_text}"
-        )
+        text = f"{t('tui.preview', self.lang)}: {self.preview_text}"
+        if self._mode == "tailscale":
+            text += f"\n{t('tui.tailscale_note', self.lang)}"
+        self.query_one("#preview", Static).update(text)
 
     def _current_port(self) -> int:
         try:
@@ -184,7 +206,7 @@ class SetupWizard(App[dict | None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "cancel":
-            self.exit(None)
+            self._finish(None)
         elif event.button.id == "save":
             self._save()
 
@@ -193,7 +215,7 @@ class SetupWizard(App[dict | None]):
         self.query_one("#error", Static).update(message)
 
     def _save(self) -> None:
-        """Validate everything; only a fully valid result exits."""
+        """Validate everything; only a fully valid result finishes."""
         port = self._current_port()
         if not 1024 <= port <= 65535:
             self._fail(t("tui.port_bad", self.lang, port=port))
@@ -207,18 +229,60 @@ class SetupWizard(App[dict | None]):
         if not workspace or bad:
             self._fail(t("tui.workspace_bad", self.lang, bad=";".join(bad)))
             return
+        mode = self._current_mode()
         base_url = None
-        if self._mode == "public":
+        if mode == "public":
             base_url = self.query_one("#base_url", Input).value.strip().rstrip("/")
             if not base_url.startswith("https://"):
                 self._fail(t("tui.https_bad", self.lang, url=base_url))
                 return
-        self.exit(
+        self._finish(
             {
                 "language": self.lang,
-                "connect": self._mode,
+                "connect": mode,
                 "listenPort": port,
                 "workspace": workspace,
                 "publicBaseUrl": base_url,
             }
         )
+
+    def _finish(self, result: dict | None) -> None:
+        """End the wizard with *result* (a dict, or None when cancelled).
+
+        Pushed over another screen (the main screen's #edit), dismiss
+        hands the result to the push callback; as the app's only screen
+        (first-run setup), the app itself exits with it, which is the
+        value ``run_async()`` returns to gwb.tui.runner.
+        """
+        stack = self.app.screen_stack
+        if len(stack) > 1 and stack[-1] is self:
+            self.dismiss(result)
+        else:
+            self.app.exit(result)
+
+
+class SetupWizard(App[dict | None]):
+    """First-run wrapper: the wizard screen as the whole app.
+
+    A finished screen ends in ``app.exit(result)``, so ``run_setup``'s
+    ``await app.run_async()`` keeps returning the validated settings
+    (or None for a cancel) exactly as before.
+    """
+
+    def __init__(self, prefill: dict | None = None) -> None:
+        super().__init__()
+        self._wizard = WizardScreen(prefill)
+
+    def get_default_screen(self) -> Screen:
+        """The wizard screen is the app's one and only screen."""
+        return self._wizard
+
+    @property
+    def preview_text(self) -> str:
+        """The wizard screen's current preview line."""
+        return self._wizard.preview_text
+
+    @property
+    def error_text(self) -> str:
+        """The wizard screen's current validation error."""
+        return self._wizard.error_text

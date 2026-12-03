@@ -11,16 +11,10 @@ from __future__ import annotations
 import asyncio
 import sys
 
+from gwb.cli import _INIT_USAGE
 from gwb.config import Config, load_config
 from gwb.i18n import t
 from gwb.tui.headless import apply_result, headless_wizard
-
-#: The init usage line, shared with the CLI's no-config hint.
-_INIT_USAGE = (
-    "usage: gwb init [--workspace DIR] ... "
-    "[--connect local|tailscale|cloudflare|public] [--port N] "
-    "[--language en|zh] [--shell git-bash|powershell|cmd] [--yes]"
-)
 
 
 def _lang() -> str:
