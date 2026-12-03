@@ -6,8 +6,6 @@ Windows 原生 MCP 服务：让网页版 Gemini 读写本地文件、在工作�
 远程连接支持三种方式（Tailscale、Cloudflare 快速隧道、自有公网地址）；所有危险命令
 必须经 owner 批准后才会执行。
 
-[← 返回英文版](README.md)
-
 ## 功能特性
 
 - **12 个 MCP 工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、
