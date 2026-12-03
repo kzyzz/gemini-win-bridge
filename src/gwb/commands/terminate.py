@@ -16,6 +16,7 @@ import ctypes
 import sys
 
 from gwb.commands.signals import hard_kill, send_graceful
+from gwb.context import AppContext
 
 #: Seconds to wait after a graceful stop before escalating.
 _GRACEFUL_TIMEOUT_S = 3
@@ -23,6 +24,9 @@ _GRACEFUL_TIMEOUT_S = 3
 _JOB_TIMEOUT_S = 3
 #: Seconds to wait for the process to be reaped at the end.
 _FINAL_TIMEOUT_S = 5
+#: Seconds :func:`terminate_all` gives each task's drain coroutine to
+#: record its final status after the tree kill (server shutdown only).
+_DRAIN_TIMEOUT_S = 1.0
 
 
 def has_console() -> bool:
@@ -144,3 +148,40 @@ async def _kill_tree(proc) -> None:
         # No subprocess support on this event loop, or no taskkill on
         # this machine — the last-resort kill still handles the root.
         pass
+
+
+async def terminate_all(ctx: AppContext) -> None:
+    """Kill every session's running tasks (serve shutdown, §5.11 step 9).
+
+    The same escalation a single ``manage_task`` kill uses, applied to
+    every running task of every session — graceful event only for
+    console-sharing non-daemons, then the two-step tree kill.  After the
+    trees are down each task's drain coroutine gets one bounded moment
+    to record its final ``"killed"`` status, so the task table the web
+    console would show is not left full of phantoms; the wait never
+    propagates an exception and never hangs the shutdown.
+    """
+    running = [
+        task
+        for session in ctx.sessions.all()
+        for task in session.tasks.all()
+        if task.status == "running"
+    ]
+    for task in running:
+        task.killed = True
+        await terminate_tree(
+            task.proc,
+            can_signal=not task.daemon and has_console(),
+            job=task.job,
+        )
+    for task in running:
+        reader = getattr(task, "reader", None)
+        if reader is None:
+            continue
+        try:
+            await asyncio.wait_for(asyncio.shield(reader), _DRAIN_TIMEOUT_S)
+        except (asyncio.CancelledError, Exception):
+            # Shutdown must proceed whatever a stuck drain does; the
+            # tree itself is already dead at this point.
+            pass
+

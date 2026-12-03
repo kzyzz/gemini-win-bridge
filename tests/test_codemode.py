@@ -152,6 +152,19 @@ async def test_cancel_stops_and_reaps_the_worker(fake, make):
     await _reaped(ex.proc)
 
 
+async def test_shutdown_cancels_and_reaps_running_executions(fake, make):
+    """The serve-exit path leaves nothing running behind (§5.11 step 9)."""
+    mgr = make()
+    ex = await mgr.start("s", "await tools.slow({})")
+    await asyncio.sleep(0.5)
+    assert ex.status == "running"
+    await mgr.shutdown()
+    assert ex.status == "cancelled"
+    assert ex.error == "server shutting down"
+    assert mgr.running_count() == 0
+    await _reaped(ex.proc)
+
+
 async def test_channel_discipline(fake, make):
     mgr = make()
     ex = await mgr.start("s", 'print("x" * 3000)\n1 / 0')

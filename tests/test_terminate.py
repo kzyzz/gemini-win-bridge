@@ -27,8 +27,10 @@ from gwb.commands.runner import (
     start,
     wait,
 )
-from gwb.commands.terminate import terminate_tree
+from gwb.commands.terminate import terminate_all, terminate_tree
 from gwb.commands.tasks import TaskRegistry
+from gwb.config import Config
+from gwb.context import make_context
 from gwb.single_instance import is_pid_alive
 
 
@@ -244,3 +246,30 @@ async def test_kill_lets_the_drain_finish_as_killed():
     assert task.status == "killed"
     assert task.exit_code is None
     assert reg.get(task.id) is task
+
+
+# --- Whole-server termination (serve exit, §5.11 step 9) -----------------------
+
+
+async def test_terminate_all_kills_every_sessions_tasks(tmp_path, monkeypatch):
+    """Shutdown kills the running tasks of every session, not just one."""
+    _skip_without_bash()
+    monkeypatch.setenv("GWB_CONFIG_DIR", str(tmp_path / "cfg"))
+    ctx = make_context(Config(workspace=[str(tmp_path)], language="en"))
+    tasks = [
+        await start(
+            ctx.sessions.get(sid).tasks, sid, "sleep 30", "git-bash", False, str(tmp_path)
+        )
+        for sid in ("sess-a", "sess-b")
+    ]
+    try:
+        await terminate_all(ctx)
+        for task in tasks:
+            assert task.proc.returncode is not None
+            assert await wait(task, 10000)
+            assert task.status == "killed"
+    finally:
+        for task in tasks:
+            if task.proc.returncode is None:
+                task.killed = True
+                await terminate_tree(task.proc, can_signal=False, job=task.job)

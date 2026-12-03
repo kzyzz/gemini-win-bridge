@@ -2,22 +2,26 @@
 
 main() is the console entry point.  Everything that runs without the
 server process lives here: init/config/doctor/password/url/status/stop
-plus the single-instance pid file.  ``serve``/``stdio`` become real in
-Task 24/27 and the Textual wizard (Task 28) replaces cmd_setup and the
-interactive branch of the no-argument entry.  A ``--code-mode-worker``
-first argument jumps straight into the Code Mode worker before any
-argument parsing: the frozen build re-execs itself that way
+plus the single-instance pid file.  ``serve`` (local lifecycle) and
+``stdio`` are real; the tunnel half of serve and the Textual wizard
+(Task 28) arrive later.  A ``--code-mode-worker`` first argument jumps
+straight into the Code Mode worker before any argument parsing: the
+frozen build re-execs itself that way
 (gwb.codemode.manager), and nothing else may touch stdio first.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
+import os
 import subprocess
 import sys
+import time
 
 from gwb.auth import owner
+from gwb.commands.terminate import terminate_all
 from gwb.config import (
     JSON_KEYS,
     Config,
@@ -30,9 +34,12 @@ from gwb.config import (
     set_config_value,
 )
 from gwb.constants import SHELLS
+from gwb.context import make_context
 from gwb.doctor import format_report, run_doctor
 from gwb.i18n import t
-from gwb.single_instance import clear_pid, is_pid_alive, read_pid, stop_process
+from gwb.server.http_app import build_http_app, pick_port, serve_http
+from gwb.server.stdio_app import run_stdio
+from gwb.single_instance import clear_pid, is_pid_alive, read_pid, stop_process, write_pid
 
 #: The single-instance record, next to config.json in the config dir.
 _PID_FILE = "server.pid"
@@ -106,12 +113,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("stop", help="stop the running server")
     p.set_defaults(func=cmd_stop)
 
-    p = sub.add_parser("serve", help="start the MCP server (Task 24/27)")
+    p = sub.add_parser("serve", help="start the MCP server (local mode)")
     p.add_argument("--port", type=int, metavar="N")
     p.add_argument("--no-tunnel", action="store_true")
     p.set_defaults(func=cmd_serve)
 
-    p = sub.add_parser("stdio", help="run the MCP server on stdio (Task 24)")
+    p = sub.add_parser("stdio", help="run the MCP server on stdio")
     p.set_defaults(func=cmd_stdio)
 
     p = sub.add_parser("setup", help="interactive setup wizard (Task 28)")
@@ -288,15 +295,96 @@ def cmd_stop(args) -> int:
 
 
 def cmd_serve(args) -> int:
-    """Placeholder: the HTTP transport arrives in Task 24/27."""
-    print("not implemented in this task")
-    return 1
+    """Start the MCP server (HTTP transport, local lifecycle; §5.11)."""
+    return asyncio.run(_serve_async(args))
+
+
+async def _serve_async(args) -> int:
+    """The serve lifecycle: single instance, port pick, serve, cleanup."""
+    try:
+        cfg = load_config()
+    except ConfigError as e:
+        print(f"ConfigError: {e}", file=sys.stderr)
+        return 1
+    if cfg is None:
+        print_lang("cli.no_config")
+        print(_INIT_USAGE)
+        return 1
+    if getattr(args, "port", None) is not None:
+        # ``serve --port N`` overrides listenPort; going through
+        # parse_config reuses its validation instead of duplicating it.
+        try:
+            cfg = parse_config({**cfg.to_json(), "listenPort": args.port})
+        except ConfigError as e:
+            print(f"ConfigError: {e}", file=sys.stderr)
+            return 1
+    # W-09: a live pid record refuses the second instance before it can
+    # touch the port or the pid file.
+    info = read_pid(_pid_path())
+    pid = info.get("pid") if isinstance(info, dict) else None
+    if isinstance(pid, int) and is_pid_alive(pid):
+        print(t("cli.already_running", cfg.language, pid=pid), file=sys.stderr)
+        print(
+            f"port: {info.get('port')}; run 'gwb stop' to stop it",
+            file=sys.stderr,
+        )
+        return 1
+    ctx = make_context(cfg)
+    port = pick_port(cfg)  # W-10: busy port → the next one
+    if port != cfg.listen_port:
+        print(
+            t(
+                "serve.port_taken",
+                cfg.language,
+                port=cfg.listen_port,
+                next=port,
+            ),
+            file=sys.stderr,
+        )
+    # The real port reaches every URL the tools report (W-10).
+    ctx.port = port
+    ctx.web_base = f"http://127.0.0.1:{port}/web"
+    # Task 27 starts the tunnel here; a purely local serve has no public URL.
+    public_url = None
+    write_pid(
+        _pid_path(),
+        {
+            "pid": os.getpid(),
+            "port": port,
+            "connect": cfg.connect,
+            "public_url": public_url,
+            "started": time.time(),
+        },
+    )
+    # Task 25 passes the /web console routes; local serve mounts only /healthz.
+    app = build_http_app(ctx, cfg, extra_routes=None)
+    _banner(port, public_url)
+    try:
+        await serve_http(app, cfg, port, _on_listening(cfg))
+    finally:
+        clear_pid(_pid_path())
+        # No child may outlive the server: every session's tasks die
+        # (§5.3) and every running execution is cancelled and reaped.
+        await terminate_all(ctx)
+        if ctx.executions is not None:
+            await ctx.executions.shutdown()
+        # Task 27 stops the tunnel here.
+    return 0
 
 
 def cmd_stdio(args) -> int:
-    """Placeholder: the stdio transport arrives in Task 24."""
-    print("not implemented in this task")
-    return 1
+    """Run the MCP server on stdio (W-05; dangerous commands never run)."""
+    try:
+        cfg = load_config()
+    except ConfigError as e:
+        print(f"ConfigError: {e}", file=sys.stderr)
+        return 1
+    if cfg is None:
+        print(t("cli.no_config", _lang()), file=sys.stderr)
+        return 1
+    ctx = make_context(cfg, dangerous_ok=False)
+    run_stdio(ctx)
+    return 0
 
 
 def cmd_setup(args) -> int:
@@ -306,6 +394,29 @@ def cmd_setup(args) -> int:
 
 
 # --- Internal helpers --------------------------------------------------------
+
+
+def _banner(port: int, public_url: str | None) -> None:
+    """The serve banner (stderr — stdout stays parseable for scripts)."""
+    lines = [
+        f"MCP:    http://127.0.0.1:{port}/mcp",
+        f"Web:    http://127.0.0.1:{port}/web (approvals and tasks)",
+    ]
+    if public_url:
+        lines.append(f"Public: {public_url.rstrip('/')}/mcp")
+    lines.append("Stop:   Ctrl+C or 'gwb stop'")
+    print("\n".join(lines), file=sys.stderr)
+
+
+def _on_listening(cfg: Config):
+    """The serve_http callback: human line plus one JSON line (stdout)."""
+
+    def report(port: int) -> None:
+        url = f"http://127.0.0.1:{port}/mcp"
+        print(t("serve.listening", cfg.language, host=cfg.bind_host(), port=port, url=url))
+        print(json.dumps({"port": port, "url": url}))
+
+    return report
 
 
 def _no_arguments(parser: argparse.ArgumentParser) -> int:

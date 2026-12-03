@@ -9,9 +9,10 @@ from gwb.tools.dispatcher import Handler, text
 
 
 async def _server_info(ctx: AppContext, args: dict) -> list[dict]:
+    port = ctx.port if ctx.port is not None else ctx.config.listen_port
     info = {
         "connect": ctx.config.connect,
-        "local_url": f"http://127.0.0.1:{ctx.config.listen_port}/mcp",
+        "local_url": f"http://127.0.0.1:{port}/mcp",
         "public_url": ctx.public_url,
         "workspace": list(ctx.config.workspace),
     }

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from gwb.config import Config
-from gwb.files.access import PathGuard
+from gwb.config import Config, config_dir
+from gwb.constants import AUDIT_MAX, SESSION_IDLE_S
+from gwb.files.access import PathGuard, sensitive_paths
 from gwb.runtime.audit import AuditLog
 from gwb.runtime.session import Session, SessionStore, current_session_id
 from gwb.security.approvals import Approvals
@@ -36,6 +37,10 @@ class AppContext:
     public_url: str | None = None
     #: ExecutionManager, injected in Task 22; None until then.
     executions: object | None = None
+    #: The port the HTTP server actually bound to (W-10: serve may move
+    #: off the configured one); ``server_info`` prefers it over the
+    #: configured port, and None means "not serving / not picked yet".
+    port: int | None = None
 
     def session(self) -> Session:
         """The session bound to the current context, created on demand.
@@ -45,3 +50,29 @@ class AppContext:
         dispatcher bound for this call (``"stateless"`` by default).
         """
         return self.sessions.get(current_session_id())
+
+
+def make_context(
+    cfg: Config, *, dangerous_ok: bool = True, public_url: str | None = None
+) -> AppContext:
+    """Build the AppContext for *cfg* — the one factory every transport uses.
+
+    ``serve`` and ``stdio`` (and the tests) all come through here, so the
+    guard, sessions, audit and approvals are wired identically no matter
+    which entrance a call arrives through.  ``executions`` stays None:
+    :func:`gwb.server.app.build_server` attaches the ExecutionManager
+    (Task 22), because it needs the dispatcher first.  ``public_url``
+    stays None until a tunnel fills it in (Task 27).
+    """
+    return AppContext(
+        config=cfg,
+        guard=PathGuard(cfg.workspace, sensitive_paths(config_dir()), lang=cfg.language),
+        sessions=SessionStore(SESSION_IDLE_S),
+        audit=AuditLog(AUDIT_MAX),
+        approvals=Approvals(),
+        lang=cfg.language,
+        dangerous_ok=dangerous_ok,
+        web_base=f"http://127.0.0.1:{cfg.listen_port}/web",
+        public_url=public_url,
+    )
+

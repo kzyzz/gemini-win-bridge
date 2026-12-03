@@ -228,6 +228,20 @@ class ExecutionManager:
         """Stop *ex*; a finished execution is left untouched."""
         await self._finish(ex, "cancelled", reason)
 
+    async def shutdown(self) -> None:
+        """Cancel every running execution and wait for each to finish.
+
+        The serve exit path (§5.11 step 9) calls this so no Code Mode
+        worker outlives the server: each running execution goes through
+        the ordinary :meth:`cancel` reap (stdin EOF, tree kill, drain),
+        and because :meth:`_finish` records the outcome first, an
+        execution finishing itself concurrently is simply left to its
+        own result.
+        """
+        running = [e for e in self._items.values() if e.status == "running"]
+        for ex in running:
+            await self.cancel(ex, "server shutting down")
+
     def snapshot(self, ex: Execution, log_lines: int = 20) -> dict:
         """The model-facing state of *ex* (last *log_lines* log lines)."""
         return {
