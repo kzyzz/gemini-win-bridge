@@ -28,7 +28,7 @@ def _no_mcp_cli(name: str) -> bool:
     does not catch.  gwb uses only the SDK's server API and never
     imports ``mcp.cli``, so the recursion simply skips it.
     """
-    return not name.startswith("mcp.cli")
+    return not (name == "mcp.cli" or name.startswith("mcp.cli."))
 
 
 # dynamic imports PyInstaller cannot see statically: the SDK's optional

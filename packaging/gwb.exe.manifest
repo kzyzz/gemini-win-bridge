@@ -24,11 +24,11 @@
   <!-- W-08: opt in to long paths (paths beyond 260 chars) instead of
        shipping a URL file.  The manifest alone is not enough: Windows
        must also have LongPathsEnabled=1 (see Task 30 docs).
-       NOTE: longPathAware must use the default-namespace form below.
-       A xmlns:ws2=".../SMI/2016/WindowsSettings" prefix on
-       windowsSettings with <ws2:longPathAware> parses fine as XML but
-       makes the Windows SxS loader reject the whole manifest (exe
-       fails to start, WinError 14001 side-by-side configuration). -->
+       NOTE: longPathAware uses the SMI default-namespace form below —
+       the documented and PyInstaller-default form.  (A ws2-prefixed
+       variant failed during build bisect for reasons not fully
+       isolated; both forms are nominally valid, the default-namespace
+       form is used as the safer choice.) -->
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
       <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
