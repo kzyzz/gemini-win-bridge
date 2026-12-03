@@ -717,6 +717,33 @@ async def test_provider_refresh_cannot_widen_scopes():
     assert excinfo.value.error == "invalid_scope"
 
 
+# --- corrupt clients.json degrades, never crashes ------------------------------------
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,  # no file at all
+        "not json {",
+        '{"something": "else"}',
+        '{"clients": "not-a-list"}',
+        '{"clients": [42]}',
+    ],
+)
+async def test_corrupt_clients_json_means_no_clients(tmp_path, content):
+    """A damaged clients.json never takes the server down (§5.8)."""
+    path = tmp_path / "clients.json"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    provider = BridgeProvider(path)
+    assert provider._clients == {}
+    assert await provider.get_client("anyone") is None
+    # A fresh registration still works and rewrites the file whole.
+    await provider.register_client(_client_info())
+    assert path.is_file()
+    assert len(BridgeProvider(path)._clients) == 1
+
+
 # --- the SDK client full flow (W-08) ---------------------------------------------------
 
 

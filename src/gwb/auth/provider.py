@@ -145,7 +145,7 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
             return
         try:
             data = json.loads(self.clients_path.read_text(encoding="utf-8"))
-            records = data["clients"] if isinstance(data, dict) else None
+            records = data.get("clients") if isinstance(data, dict) else None
             if not isinstance(records, list):
                 raise ValueError("clients.json must hold a 'clients' list")
             self._clients = {
