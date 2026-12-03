@@ -16,7 +16,7 @@ import sys
 import pytest
 
 from gwb.auth.owner import ensure_owner_token, generate_token, save_owner_token
-from gwb.config import Config, parse_config, save_config
+from gwb.config import Config, load_config, parse_config, save_config
 from gwb.tui.headless import apply_result, headless_wizard
 from gwb.tui.main import GwbMain
 from gwb.tui.runner import run_setup
@@ -283,6 +283,49 @@ async def test_edit_cancel_keeps_config(cfg_dir, tmp_path):
         assert app.cfg.listen_port == 7676
         data = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
         assert data["listenPort"] == 7676
+
+
+async def test_edit_save_keeps_non_wizard_keys(cfg_dir, tmp_path):
+    # The wizard result carries only its own five keys; #edit-save must
+    # merge it over the existing config, so shell/holdMs (and any
+    # future key) survive instead of silently reverting to defaults.
+    # holdMs=30000: a valid, non-default value (the 60000 the review
+    # sketched exceeds HOLD_MS_MAX=55000 and cannot be persisted).
+    (tmp_path / "ws").mkdir()
+    save_config(
+        parse_config(
+            {
+                "connect": "local",
+                "listenPort": 7676,
+                "shell": "cmd",
+                "holdMs": 30000,
+                "workspace": [str(tmp_path / "ws")],
+                "language": "en",
+            }
+        )
+    )
+    app = GwbMain(load_config(), cfg_dir)
+    async with app.run_test(size=(80, 44)) as pilot:
+        await pilot.pause()
+        await pilot.click("#edit")
+        await pilot.pause()
+        app.screen.query_one("#port").value = "8000"
+        await pilot.pause()
+        await pilot.click("#save")
+        await pilot.pause()
+        await pilot.pause()
+        # the wizard's own edit applied, the non-wizard keys survived
+        assert app.cfg.listen_port == 8000
+        assert app.cfg.shell == "cmd"
+        assert app.cfg.hold_ms == 30000
+    # persisted to disk, and a reload still shows the surviving values
+    data = json.loads((cfg_dir / "config.json").read_text(encoding="utf-8"))
+    assert data["listenPort"] == 8000
+    assert data["shell"] == "cmd"
+    assert data["holdMs"] == 30000
+    reloaded = load_config()
+    assert reloaded.shell == "cmd"
+    assert reloaded.hold_ms == 30000
 
 
 async def test_start_tails_serve_log_and_survives_exit(cfg_dir, tmp_path, monkeypatch):

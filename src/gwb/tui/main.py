@@ -235,11 +235,19 @@ class GwbMain(App[None]):
     def _on_wizard_result(self, result: dict | None) -> None:
         """The wizard screen finished; persist and adopt a non-None result.
 
+        The wizard result carries only its own five keys, so it is
+        merged over the current config (``self.cfg.to_json()``) before
+        validation: keys the wizard never edits — ``shell``,
+        ``listenHost``, ``holdMs`` and anything added later — survive
+        the edit instead of silently reverting to their defaults.
+
         ``self.cfg`` is updated (not just the disk), so the banner's
         addresses reflect the saved settings immediately.
         """
         if result is not None:
-            cfg = parse_config(result)
+            merged = self.cfg.to_json()
+            merged.update(result)
+            cfg = parse_config(merged)
             save_config(cfg)
             self.cfg = cfg
             self.refresh_status()

@@ -69,7 +69,11 @@ def read_file(
     - At most ``READ_MAX_LINES`` returned lines and ``READ_MAX_BYTES``
       of returned text; when a limit cuts the read short, a trailing
       text block ``[truncated; continue with StartLine=... or
-      ByteOffset=...]`` tells the caller how to continue.
+      ByteOffset=...]`` tells the caller how to continue.  A single
+      line that alone exceeds the byte budget is instead returned as a
+      capped slice of its first bytes, and its hint offers only
+      ``ByteOffset=...`` (past the returned part) — a StartLine restart
+      would repeat the same slice forever.
     - Files whose first ``BINARY_SNIFF_BYTES`` (from ``byte_offset``)
       contain a NUL byte are treated as binary: images with a known
       magic and at most ``IMAGE_MAX_BYTES`` remaining bytes are
@@ -150,6 +154,7 @@ def _text_blocks(
     consumed = 0  # raw file bytes returned or skipped since byte_offset
     last_n = n  # number of the last line accounted for in `consumed`
     truncated = False
+    capped = False  # one line alone exceeded the budget and was sliced
     while True:
         raw = f.readline()
         if not raw:
@@ -164,15 +169,31 @@ def _text_blocks(
         body = raw
         if n == 1 and byte_offset == 0 and body.startswith(_BOM):
             body = body[3:]
-        line = body.rstrip(b"\r\n").decode("utf-8", "replace")
+        content = body.rstrip(b"\r\n")
+        line = content.decode("utf-8", "replace")
         text = f"{n}\t{line}"
         # Appending this line (plus its joining newline) would exceed the
-        # returned-size budget: stop before it, leaving it for the next
-        # call.  A first line that alone exceeds the budget cannot be
-        # returned at all; only the truncation hint is produced then.
+        # returned-size budget: stop before it, leaving it whole for the
+        # next call.
         extra = len(text.encode("utf-8")) + (1 if segments else 0)
         if out_bytes + extra > READ_MAX_BYTES:
+            if segments:
+                truncated = True
+                break
+            # Nothing has been returned yet, so this one line alone
+            # exceeds the whole budget: no StartLine resume can ever
+            # emit it whole (restarting at the line reproduces this
+            # call byte-identically — a livelock on e.g. a single
+            # 47 KB minified-JSON line).  Return a capped slice — the
+            # first raw bytes of the line that still fit — and point
+            # the hint past the returned part, so a ByteOffset resume
+            # makes progress.
+            keep = max(READ_MAX_BYTES - len(f"{n}\t".encode("utf-8")), 0)
+            segments.append(f"{n}\t{content[:keep].decode('utf-8', 'replace')}")
+            consumed += len(raw) - len(body) + keep  # BOM + kept bytes
+            last_n = n
             truncated = True
+            capped = True
             break
         segments.append(text)
         out_bytes += extra
@@ -186,15 +207,14 @@ def _text_blocks(
     if segments or not truncated:
         blocks.append({"type": "text", "text": "\n".join(segments)})
     if truncated:
-        blocks.append(
-            {
-                "type": "text",
-                "text": (
-                    f"[truncated; continue with StartLine={last_n + 1} "
-                    f"or ByteOffset={byte_offset + consumed}]"
-                ),
-            }
-        )
+        if capped:
+            hint = f"[truncated; continue with ByteOffset={byte_offset + consumed}]"
+        else:
+            hint = (
+                f"[truncated; continue with StartLine={last_n + 1} "
+                f"or ByteOffset={byte_offset + consumed}]"
+            )
+        blocks.append({"type": "text", "text": hint})
     return blocks
 
 

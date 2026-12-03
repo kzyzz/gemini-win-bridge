@@ -3,6 +3,7 @@ r"""Tests for gwb.files.read: numbering, windows, limits, binary and images."""
 from __future__ import annotations
 
 import base64
+import re
 
 import pytest
 
@@ -168,6 +169,73 @@ def test_byte_limit_truncation(tmp_path):
     )
     resumed = read_file(str(f), None, None, 45451)
     assert resumed[0]["text"].startswith("152\t" + "x" * 300)
+
+
+def test_single_oversized_line_returns_capped_slice_and_progresses(tmp_path):
+    # One 50 KB line (like minified JSON): the line alone exceeds the
+    # returned-text budget, so the old behavior was a hint of
+    # "StartLine=1 or ByteOffset=0" whose follow-up reproduced the call
+    # byte-identically -- a livelock.  Now the call returns a capped
+    # slice of the line plus a ByteOffset-only hint that advances past
+    # the returned part.
+    f = tmp_path / "minified.json"
+    line = b"x" * (50 * 1024)
+    f.write_bytes(line + b"\n")
+    blocks = read_file(str(f))
+    assert len(blocks) == 2
+    content, hint = blocks[0]["text"], blocks[1]["text"]
+    assert content.startswith("1\tx")
+    assert len(content.encode("utf-8")) <= READ_MAX_BYTES
+    assert len(content) < 2 + len(line)  # capped, never the whole line
+    m = re.fullmatch(r"\[truncated; continue with ByteOffset=(\d+)\]", hint)
+    assert m, hint
+    off = int(m.group(1))
+    assert 0 < off < len(line)  # the hint moves past the returned bytes
+    # Following it returns the REMAINING part of that same line, which
+    # is the rest of the file: EOF, no further truncation.
+    assert read_file(str(f), None, None, off) == [
+        {"type": "text", "text": "1\t" + "x" * (len(line) - off)}
+    ]
+    # No livelock: following the ByteOffset hints strictly advances and
+    # reaches EOF within two resumes.
+    offset, seen = 0, {0}
+    resumes = 0
+    while True:
+        blocks = read_file(str(f), None, None, offset)
+        hint = next(
+            (b["text"] for b in blocks if b["text"].startswith("[truncated")), None
+        )
+        if hint is None:
+            break  # EOF reached
+        offset = int(re.search(r"ByteOffset=(\d+)", hint).group(1))
+        assert offset not in seen  # every resume made progress
+        seen.add(offset)
+        resumes += 1
+        assert resumes <= 2, "the hints must reach EOF within two resumes"
+
+
+def test_oversized_line_after_a_normal_line_still_progresses(tmp_path):
+    # Multi-line truncation keeps its existing shape (stop before the
+    # line that would overflow, StartLine/ByteOffset hint); the resume
+    # then caps the oversized line itself, and every hint advances.
+    f = tmp_path / "mixed.txt"
+    big = b"y" * (50 * 1024)
+    f.write_bytes(b"short\n" + big + b"\n")
+    blocks = read_file(str(f))
+    assert len(blocks) == 2
+    assert blocks[0]["text"] == "1\tshort"
+    m = re.search(r"StartLine=(\d+) or ByteOffset=(\d+)", blocks[1]["text"])
+    assert m and int(m.group(1)) == 2 and int(m.group(2)) == 6
+    # resume: the oversized line alone is capped
+    blocks = read_file(str(f), None, None, 6)
+    assert blocks[0]["text"].startswith("2\ty")
+    assert len(blocks[0]["text"].encode("utf-8")) <= READ_MAX_BYTES
+    off = int(re.search(r"ByteOffset=(\d+)", blocks[1]["text"]).group(1))
+    assert off > 6
+    # and the rest of the line completes the file
+    assert read_file(str(f), None, None, off) == [
+        {"type": "text", "text": "2\t" + "y" * (len(big) + 6 - off)}
+    ]
 
 
 def test_oversize_image_not_inlined(tmp_path):

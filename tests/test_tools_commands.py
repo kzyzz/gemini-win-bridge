@@ -5,10 +5,11 @@ Every scenario uses real Git Bash subprocesses and goes through
 normalization are exercised along the way.  The whole module skips
 when Git Bash is not installed.
 
-Timing note: ``sleep 0.3`` through Git Bash completes in roughly
-390-470 ms on this class of machine, comfortably inside the clamped
-500 ms wait window; ``sleep 2`` sits far outside it.  The margins were
-measured before the assertions below were written.
+Timing note: ``sleep 0.2`` through Git Bash completes in roughly
+290-370 ms on this class of machine, inside the clamped 500 ms wait
+window with ~130 ms of margin for loaded CI runners; ``sleep 2`` sits
+far outside it.  The margins were measured before the assertions
+below were written.
 """
 
 from __future__ import annotations
@@ -127,13 +128,13 @@ async def test_long_running_task_is_followed_up_with_manage_task(ctx):
 
 
 async def test_wait_ms_is_clamped_to_its_bounds(ctx):
-    # 10 ms is clamped up to the 500 ms floor: a 0.3 s sleep then
+    # 10 ms is clamped up to the 500 ms floor: a 0.2 s sleep then
     # finishes inside the wait window and comes back done, not running.
     blocks, err = await as_session(
         "S1",
         ctx,
         "run_command",
-        CommandLine="sleep 0.3",
+        CommandLine="sleep 0.2",
         toolSummary="sleep",
         WaitMsBeforeAsync=10,
     )

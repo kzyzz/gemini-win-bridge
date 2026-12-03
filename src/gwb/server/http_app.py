@@ -39,12 +39,11 @@ from starlette.routing import Route
 from gwb.auth.provider import SCOPE
 from gwb.auth.verifier import BridgeTokenVerifier
 from gwb.config import Config, ConfigError
+from gwb.constants import MAX_PORT_ATTEMPTS
 from gwb.context import AppContext
 from gwb.i18n import t
 from gwb.server.app import build_server, version
 
-#: Ports tried by :func:`pick_port` before giving up (W-10).
-_PORT_ATTEMPTS = 10
 #: Seconds :func:`serve_http` waits for uvicorn's ``started`` flag.
 _START_TIMEOUT_S = 10.0
 #: Poll interval while waiting for that flag.
@@ -55,7 +54,7 @@ _JOIN_POLL_S = 0.2
 _SHUTDOWN_JOIN_S = 5.0
 
 
-def pick_port(cfg: Config, attempts: int = _PORT_ATTEMPTS) -> int:
+def pick_port(cfg: Config, attempts: int = MAX_PORT_ATTEMPTS) -> int:
     """The first bindable port from ``cfg.listen_port`` upward (W-10).
 
     Each candidate is bound on ``cfg.bind_host()`` and closed again;
