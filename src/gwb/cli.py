@@ -73,6 +73,11 @@ def main(argv: list[str] | None = None) -> int:
 
         worker.run()  # always SystemExits with the worker's exit code
         return 0
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            reconfigure = getattr(stream, "reconfigure", None)
+            if callable(reconfigure) and not getattr(stream, "isatty", lambda: False)():
+                reconfigure(encoding="utf-8", errors="replace")
     parser = build_parser()
     ns = parser.parse_args(args)
     if not args:

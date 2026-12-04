@@ -119,7 +119,7 @@ def test_acceptance_matrix_has_one_row_per_item():
 
 def test_acceptance_checklist_has_ten_steps():
     steps = re.findall(
-        r"^- \[ \] \*\*步骤 (\d+)", read(ACCEPTANCE), flags=re.MULTILINE
+        r"^- \[[ x]\] \*\*步骤 (\d+)", read(ACCEPTANCE), flags=re.MULTILINE
     )
     assert steps == [str(i) for i in range(1, 11)], steps
 

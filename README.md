@@ -2,6 +2,11 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/shiyuanzheng/gemini-win-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/shiyuanzheng/gemini-win-bridge/actions/workflows/ci.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](pyproject.toml)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg)](pyproject.toml)
+
 A Windows-native MCP server that lets the web version of Gemini read and
 write local files and run commands inside your workspaces. Remote access
 works over three connection options (Tailscale, a Cloudflare quick tunnel,
@@ -279,5 +284,10 @@ uv run python scripts/smoke_exe.py dist/gwb.exe
 ```
 
 The full test suite runs on Windows (that is the target platform); CI runs
-test → build → release on `windows-latest`. License: MIT — see
-[LICENSE](LICENSE).
+test → build → release on `windows-latest`.
+
+## Contributing
+
+Contributions are welcome! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for
+development setup and PR guidelines, and [SECURITY.md](SECURITY.md) for
+reporting security vulnerabilities. Licensed under the [MIT License](LICENSE).

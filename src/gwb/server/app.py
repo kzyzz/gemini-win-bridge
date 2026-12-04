@@ -27,6 +27,7 @@ from mcp.types import (
     ListToolsResult,
     TextContent,
     Tool,
+    ToolAnnotations,
 )
 
 from gwb import __version__
@@ -304,9 +305,10 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "execute",
         "description": (
-            "Run an async Python snippet. Call the other tools inside it "
-            "with 'await tools.<name>({...})' and hand results back with a "
-            "'return' statement."
+            "Run an async Python snippet (Code Mode). Prefer this over multiple "
+            "sequential read/search calls when exploring a project or reading "
+            "several files: call 'await tools.<name>({...})' in a loop and "
+            "return a summary with a 'return' statement."
         ),
         "input_schema": {
             "type": "object",
@@ -385,8 +387,11 @@ INSTRUCTIONS: dict[str, str] = {
         "{workspace}\n"
         "\n"
         "How to work:\n"
-        "- Explore first with list_dir, grep_search and find_by_name; read a "
-        "file with read_file before editing it.\n"
+        "- Prefer execute (Code Mode) whenever exploring a codebase or reading/"
+        "editing multiple files: batch list_dir, find_by_name, grep_search and "
+        "read_file inside one snippet to save round-trips.\n"
+        "- For a single targeted lookup, use list_dir, grep_search, find_by_name "
+        "or read_file directly; read a file before editing it.\n"
         "- Run tests, builds and git through run_command; its toolSummary "
         "argument is one short sentence saying what the command is for.\n"
         "\n"
@@ -415,8 +420,10 @@ INSTRUCTIONS: dict[str, str] = {
         "{workspace}\n"
         "\n"
         "工作方式：\n"
-        "- 先用 list_dir、grep_search、find_by_name 探路；编辑前先用 "
-        "read_file 读文件。\n"
+        "- 探索项目或读取/修改多个文件时，优先用一次 execute（Code Mode）在脚本内"
+        "批量调用 tools.list_dir、tools.find_by_name、tools.grep_search、"
+        "tools.read_file 并汇总返回，避免多次往返触发单轮调用上限。\n"
+        "- 仅需单次定位或读取单个文件时，再直接调用对应工具；编辑前先读文件。\n"
         "- 测试、构建与 git 一律通过 run_command 执行；toolSummary 参数用"
         "一句话说明该命令的用途。\n"
         "\n"
@@ -437,6 +444,59 @@ INSTRUCTIONS: dict[str, str] = {
 }
 
 
+_READ_ONLY = ToolAnnotations(
+    read_only_hint=True,
+    destructive_hint=False,
+    idempotent_hint=True,
+    open_world_hint=False,
+)
+
+_TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
+    "read_file": _READ_ONLY,
+    "list_dir": _READ_ONLY,
+    "grep_search": _READ_ONLY,
+    "find_by_name": _READ_ONLY,
+    "server_info": _READ_ONLY,
+    "poll_execution": _READ_ONLY,
+    "write_file": ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+    "edit_file": ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+    "run_command": ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    ),
+    "manage_task": ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
+    "execute": ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=True,
+        idempotent_hint=False,
+        open_world_hint=True,
+    ),
+    "cancel_execution": ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+}
+
+
 def tool_defs() -> list[Tool]:
     """The 12 tools as SDK ``Tool`` objects, schemas sanitized for Gemini."""
     return [
@@ -444,6 +504,7 @@ def tool_defs() -> list[Tool]:
             name=tool["name"],
             description=tool["description"],
             input_schema=sanitize(tool["input_schema"]),
+            annotations=_TOOL_ANNOTATIONS.get(tool["name"]),
         )
         for tool in TOOLS
     ]

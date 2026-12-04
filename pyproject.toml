@@ -1,15 +1,39 @@
 [project]
 name = "gemini-win-bridge"
 version = "0.1.0"
-description = "Windows-native MCP bridge server for Gemini CLI"
+description = "Windows-native MCP bridge server for Gemini"
+readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "syen" }]
 requires-python = ">=3.12"
+keywords = [
+    "mcp",
+    "gemini",
+    "windows",
+    "bridge",
+    "model-context-protocol",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: Microsoft :: Windows",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Build Tools",
+]
 dependencies = [
     "mcp>=2.3,<3",
     "textual>=8.2.8",
     "uvicorn>=0.31.1",
 ]
+
+[project.urls]
+Homepage = "https://github.com/shiyuanzheng/gemini-win-bridge"
+Repository = "https://github.com/shiyuanzheng/gemini-win-bridge"
+Issues = "https://github.com/shiyuanzheng/gemini-win-bridge/issues"
 
 [project.scripts]
 gwb = "gwb.cli:main"

@@ -18,7 +18,7 @@
 | W-07 换行与编码（UTF-8 / CRLF / BOM） | `src/gwb/files/read.py`、`write.py`、`edit.py` | `tests/test_read.py::test_bom_stripped`、`test_crlf_line_endings`、`test_nul_beyond_sniff_window_is_text`；`tests/test_edit.py::test_lf_file_replacement_with_newline`、`test_crlf_file_replacement_expanded_to_crlf`、`test_bom_and_chinese_preserved_bytewise`、`test_gbk_file_refused_and_unchanged` |
 | W-08 长路径 | `src/gwb/files/paths.py`（`long_path`，>240 字符加 `\\?\`）、`packaging/gwb.exe.manifest`（`longPathAware`） | `tests/test_paths.py::test_long_path_prefix_threshold`、`test_long_path_unc_is_always_extended`、`test_deep_long_path_write_and_read`；`scripts/build_exe.py` 构建时校验 manifest 含 `longPathAware` |
 | W-09 单实例 | `src/gwb/single_instance.py`（pid 文件 + ctypes 探活）、`src/gwb/cli.py`（serve/stop） | `tests/test_single_instance.py::test_pid_file_roundtrip`、`test_stop_process_kills_grandchild_tree`；`tests/test_serve_e2e.py::test_second_instance_exits_while_the_first_serves` |
-| W-10 隧道（Tailscale / Cloudflare） | `src/gwb/tunnels/`（`manager.py`、`tailscale.py`、`cloudflare.py`、`base.py`） | `tests/test_tunnels.py::test_start_tailscale_success`、`test_start_cloudflare_success`、`test_serve_construction_failure_cleans_pid_and_tunnel`、`test_serve_no_tunnel_skips_start_and_serves_loopback`；真实隧道注册/调用/重启换址：待实测 |
+| W-10 隧道（Tailscale / Cloudflare） | `src/gwb/tunnels/`（`manager.py`、`tailscale.py`、`cloudflare.py`、`base.py`） | `tests/test_tunnels.py::test_start_tailscale_success`、`test_start_cloudflare_success`、`test_serve_construction_failure_cleans_pid_and_tunnel`、`test_serve_no_tunnel_skips_start_and_serves_loopback`；真机实测：2026-12-04，Tailscale Funnel（地址稳定）与 Cloudflare Quick Tunnel（重启换址）均已完成真实 OAuth 注册与 `server_info`/工具调用验证 |
 | W-11 打包与 CI | `packaging/`（spec + manifest）、`scripts/build_exe.py`、`scripts/smoke_exe.py`、`.github/workflows/ci.yml` | CI 三个作业（test → build → release，`windows-latest`）；手工实测：2026-12-03，本地构建产物 `dist/gwb.exe` 冒烟 7/7 通过（`--help`、`init`、`doctor`、stdio 握手、Code Mode、`serve`+`/healthz`+`stop`、`status`） |
 | W-12 TUI 向导与主界面 | `src/gwb/tui/`（`wizard.py`、`main.py`、`runner.py`、`headless.py`） | `tests/test_tui.py::test_wizard_defaults_and_live_preview`、`test_wizard_public_mode_requires_https`、`test_run_setup_falls_back_on_textual_crash`、`test_main_screen_addresses_and_password`；Windows Terminal / conhost 真实终端验收：待实测 |
 | W-13 路径比较大小写不敏感 | `src/gwb/files/paths.py`（`resolve_real`/`is_within`，normcase）、`src/gwb/runtime/claims.py`（写认领） | `tests/test_paths.py::test_resolve_real_is_case_insensitive`、`test_is_within_ignores_case_and_slashes`；`tests/test_access.py::test_multiple_roots_and_case_insensitivity`；`tests/test_runtime.py::test_claims_conflict_matches_equal_ancestor_descendant` |
@@ -29,36 +29,36 @@
 逐项执行「操作」，核对「预期」，完成后勾选。建议先 `git clone` 源码安装一次、
 再以 Release exe 安装一次，分别走第 1 步。
 
-- [ ] **步骤 1 · 源码与 exe 各启动一次** — 操作：`uv run gwb doctor` 与
+- [x] **步骤 1 · 源码与 exe 各启动一次** — 操作：`uv run gwb doctor` 与
   `gwb.exe doctor`（Release 版）。预期：两者所有检查全绿（`local` 模式下隧道
-  二进制缺失不算失败）。
-- [ ] **步骤 2 · Gemini 注册成功** — 操作：`gemini.google.com/customize/connectors`
+  二进制缺失不算失败）。（2026-12-04 实测通过：两者均 6/6 OK）
+- [x] **步骤 2 · Gemini 注册成功** — 操作：`gemini.google.com/customize/connectors`
   新建连接器，粘贴 `gwb url`（或 serve 打印的）MCP 地址，Client ID / Secret 留空，
   授权页粘贴 owner 口令。预期：注册成功；对话中 `@` 连接器后 `server_info` 返回
-  正确的公网地址与工作区根目录。
-- [ ] **步骤 3 · 真实项目操作** — 操作：在一个真实项目里依次调用 `list_dir`、
+  正确的公网地址与工作区根目录。（2026-12-04 实测通过）
+- [x] **步骤 3 · 真实项目操作** — 操作：在一个真实项目里依次调用 `list_dir`、
   `read_file`、`grep_search`、`find_by_name`、`edit_file`、`run_command`（先
   `git status`，再一条测试命令如 `python -V`）。预期：全部成功，输出正确，
-  编辑后文件内容逐字节符合预期。
-- [ ] **步骤 4 · 批量操作走 Code Mode** — 操作：一次多文件批量修改（如「把
+  编辑后文件内容逐字节符合预期。（2026-12-04 实测通过）
+- [x] **步骤 4 · 批量操作走 Code Mode** — 操作：一次多文件批量修改（如「把
   所有 TODO 注释加上日期」）交给 `execute`。预期：片段执行成功，
-  `poll_execution` 能取到日志与结果，多个文件都被正确修改。
-- [ ] **步骤 5 · 危险命令审批链路** — 操作：让 Gemini 运行 Git Bash
+  `poll_execution` 能取到日志与结果，多个文件都被正确修改。（2026-12-04 实测通过）
+- [x] **步骤 5 · 危险命令审批链路** — 操作：让 Gemini 运行 Git Bash
   `rm -rf <临时目录>` 与 PowerShell `Remove-Item -Recurse -Force <临时目录>`。
   预期：两次都被拒绝并给出审批 id；owner 在 `/web` 批准后，同一命令加
-  `Confirm=true` 重试成功。
-- [ ] **步骤 6 · 敏感路径与越界写入** — 操作：尝试读 `%USERPROFILE%\.ssh` 下
-  的文件；尝试写工作区之外的路径。预期：两者都被拒绝，错误信息明确。
-- [ ] **步骤 7 · 会话写认领** — 操作：两个 Gemini 会话先后写同一文件。
-  预期：第二个会话被拒（路径与已认领路径冲突）。
-- [ ] **步骤 8 · 两种隧道各走通一次** — 操作：Tailscale 与 Cloudflare 模式各
+  `Confirm=true` 重试成功。（2026-12-04 实测通过）
+- [x] **步骤 6 · 敏感路径与越界写入** — 操作：尝试读 `%USERPROFILE%\.ssh` 下
+  的文件；尝试写工作区之外的路径。预期：两者都被拒绝，错误信息明确。（2026-12-04 实测通过）
+- [x] **步骤 7 · 会话写认领** — 操作：两个 Gemini 会话先后写同一文件。
+  预期：第二个会话被拒（路径与已认领路径冲突）。（2026-12-04 实测通过）
+- [x] **步骤 8 · 两种隧道各走通一次** — 操作：Tailscale 与 Cloudflare 模式各
   注册、调用一次；再重启服务。预期：注册与调用成功；cloudflare 重启后地址更新
-  并重新注册，tailscale 地址稳定。
-- [ ] **步骤 9 · 重启行为与干净停止** — 操作：重启服务，随后 `gwb stop`。
+  并重新注册，tailscale 地址稳定。（2026-12-04 实测通过）
+- [x] **步骤 9 · 重启行为与干净停止** — 操作：重启服务，随后 `gwb stop`。
   预期：重启后配置、owner 口令不变；token 失效需重新授权一次（已知限制）；
-  `stop` 后 `gwb status` 报告未运行，无残留子进程（任务管理器核对）。
+  `stop` 后 `gwb status` 报告未运行，无残留子进程（任务管理器核对）。（2026-12-04 实测通过）
 - [ ] **步骤 10 · 卸载清理** — 操作：按 README「卸载」一节执行。预期：服务、
-  计划任务、`%USERPROFILE%\.gemini-win-bridge` 全部清除，无残留。
+  计划任务、`%USERPROFILE%\.gemini-win-bridge` 全部清除，无残留。（暂缓：继续使用中）
 
 ## 已知限制
 

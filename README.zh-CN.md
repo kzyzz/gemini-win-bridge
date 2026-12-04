@@ -2,6 +2,11 @@
 
 [English](README.md) | [中文](README.zh-CN.md)
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/shiyuanzheng/gemini-win-bridge/actions/workflows/ci.yml/badge.svg)](https://github.com/shiyuanzheng/gemini-win-bridge/actions/workflows/ci.yml)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](pyproject.toml)
+[![Platform: Windows](https://img.shields.io/badge/platform-Windows-0078D6.svg)](pyproject.toml)
+
 Windows 原生 MCP 服务：让网页版 Gemini 读写本地文件、在工作区内运行命令。
 远程连接支持三种方式（Tailscale、Cloudflare 快速隧道、自有公网地址）；所有危险命令
 必须经 owner 批准后才会执行。
@@ -242,4 +247,10 @@ uv run python scripts/smoke_exe.py dist/gwb.exe
 ```
 
 测试套件全部在 Windows 上运行（目标平台）；CI 在 `windows-latest` 上依次执行
-test → build → release。许可证：MIT——见 [LICENSE](LICENSE)。
+test → build → release。
+
+## 参与贡献
+
+欢迎提交 Issue 与 Pull Request！开发与提交流程请见
+[CONTRIBUTING.md](CONTRIBUTING.md)，安全漏洞披露请见
+[SECURITY.md](SECURITY.md)。本项目基于 [MIT 协议](LICENSE) 开源。

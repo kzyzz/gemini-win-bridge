@@ -71,6 +71,13 @@ async def test_list_tools_returns_the_twelve_tools(built):
     assert len(tools) == 12
     assert {t.name for t in tools} == TOOL_NAMES
     assert dispatcher.tool_names()  # handlers registered
+    by_name = {t.name: t for t in tools}
+    for name in ("read_file", "list_dir", "grep_search", "find_by_name", "server_info", "poll_execution"):
+        assert by_name[name].annotations is not None
+        assert by_name[name].annotations.read_only_hint is True
+    for name in ("write_file", "edit_file", "run_command", "manage_task", "execute", "cancel_execution"):
+        assert by_name[name].annotations is not None
+        assert by_name[name].annotations.read_only_hint is False
 
 
 async def test_server_info_call(built):
