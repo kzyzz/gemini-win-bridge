@@ -44,6 +44,8 @@ def run_doctor(cfg: Config | None) -> list[Check]:
         _check_port(cfg, lang),
         _check_workspace(cfg, lang),
         _check_config_dir(),
+        _check_dpapi(),
+        _check_toast_appid(),
     ]
 
 
@@ -172,3 +174,34 @@ def _check_config_dir() -> Check:
         ):
             detail = f"{directory} (info: grants include Everyone/BUILTIN\\Users)"
     return Check("config_dir", True, detail)
+
+
+def _check_dpapi() -> Check:
+    """Verify Windows DPAPI protect/unprotect round-trip using a fixed probe."""
+    if sys.platform != "win32":
+        return Check("dpapi", True, "non-Windows (skipped)")
+    from gwb.auth.dpapi import DPAPIError, protect, unprotect
+
+    probe = b"gwb-doctor-dpapi-probe"
+    try:
+        restored = unprotect(protect(probe))
+    except DPAPIError as exc:
+        return Check("dpapi", False, str(exc), "ensure current user DPAPI profile is available")
+    if restored != probe:
+        return Check("dpapi", False, "round-trip mismatch", "DPAPI unprotect did not match probe")
+    return Check("dpapi", True, "protect/unprotect OK")
+
+
+def _check_toast_appid() -> Check:
+    """Check whether gwb.bridge AppUserModelId is registered in HKCU."""
+    if sys.platform != "win32":
+        return Check("toast_appid", True, "non-Windows (skipped)")
+    from gwb.web.notify import is_app_id_registered
+
+    if is_app_id_registered():
+        return Check("toast_appid", True, "HKCU\\Software\\Classes\\AppUserModelId\\gwb.bridge")
+    return Check(
+        "toast_appid",
+        True,
+        "fallback to PowerShell AppId (run 'gwb init' or 'gwb serve' to register gwb.bridge)",
+    )

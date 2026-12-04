@@ -24,7 +24,11 @@ _BOM = b"\xef\xbb\xbf"
 
 
 def edit_file(
-    path: str, target: str, replacement: str, replace_all: bool
+    path: str,
+    target: str,
+    replacement: str,
+    replace_all: bool,
+    before_write: object | None = None,
 ) -> str:
     """Replace *target* with *replacement* in *path*; return a summary.
 
@@ -64,6 +68,8 @@ def edit_file(
     if crlf:
         out = out.replace("\n", "\r\n")
     data = (_BOM if has_bom else b"") + out.encode("utf-8")
+    if callable(before_write):
+        before_write(path)
     atomic_write(path, data)
     return f"replaced {n if replace_all else 1} occurrence(s) in {path}"
 

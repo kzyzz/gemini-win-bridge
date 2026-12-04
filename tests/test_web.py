@@ -523,7 +523,7 @@ def test_permission_mode_toggle_updates_live_context(ws, tmp_path, monkeypatch):
 
     res = client.post(
         "/web/permission",
-        data={"permission_mode": "turbo", "csrf_token": csrf},
+        data={"permission_mode": "turbo", "confirm_turbo": "1", "csrf_token": csrf},
         follow_redirects=False,
     )
     assert res.status_code == 303

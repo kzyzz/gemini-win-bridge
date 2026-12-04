@@ -21,6 +21,46 @@ PS_DYNAMIC = {"invoke-expression", "iex", "clear-recyclebin", "start-process", "
               "invoke-command", "icm", "start-job", "sajb", "register-scheduledtask"}
 CMD_DELETE = {"del", "erase"}
 CMD_RMDIR = {"rmdir", "rd"}
+PERSISTENCE_PATH_SUFFIXES = (
+    "/.git/hooks",
+    "/.git/config",
+    "/.bashrc",
+    "/.bash_profile",
+    "/.profile",
+    "/.zshrc",
+    "/.zprofile",
+    "/profile.ps1",
+    "/microsoft.powershell_profile.ps1",
+    "/microsoft.vscode_profile.ps1",
+    "/start menu/programs/startup",
+)
+PERSISTENCE_REG_KEYS = (
+    "\\software\\microsoft\\windows\\currentversion\\run",
+    "\\software\\microsoft\\windows\\currentversion\\runonce",
+)
+POSIX_WRITE_TOOLS = frozenset(
+    {"cp", "mv", "install", "tee", "ln", "touch", "truncate", "dd", "sed", "chmod"}
+)
+PS_WRITE_TOOLS = frozenset(
+    {
+        "set-content",
+        "sc",
+        "add-content",
+        "ac",
+        "out-file",
+        "copy-item",
+        "cp",
+        "cpi",
+        "move-item",
+        "mv",
+        "mi",
+        "new-item",
+        "ni",
+        "tee-object",
+        "tee",
+    }
+)
+CMD_WRITE_TOOLS = frozenset({"copy", "xcopy", "move", "robocopy", "ren", "rename", "mklink"})
 _DEVICE = re.compile(r"^(\\\\\.\\physicaldrive\d+|\\\\\.\\[a-z]:|\\\\\?\\physicaldrive\d+|\\\\\?\\[a-z]:|//\?/physicaldrive\d+|//\?/[a-z]:|\\\\\.\\com\d|/dev/(sd[a-z]|hd[a-z]|nvme|disk|mmcblk))", re.I)
 _GIT_VALUED = {"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--super-prefix"}
 _XARGS_VALUED = {"-I", "-n", "-P", "-d", "-E", "-s", "-L", "-a", "-o", "-S"}
@@ -79,10 +119,51 @@ def git_env_rule(assigns: dict[str, str]) -> Rule | None:
     return None
 
 
+def is_persistence_target(raw: str) -> str | None:
+    """Return a reason if *raw* points to a persistence file/folder, else None."""
+    norm = raw.strip().strip("\"'").replace("\\", "/").lower()
+    if not norm:
+        return None
+    # Strip optional dd/sed-style key=prefix (e.g. of=.git/config).
+    if "=" in norm and norm.split("=", 1)[0] in {"of", "filepath", "path", "destination"}:
+        norm = norm.split("=", 1)[1].strip("\"'")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    check_norm = "/" + norm if not norm.startswith("/") else norm
+    for suffix in PERSISTENCE_PATH_SUFFIXES:
+        if check_norm.endswith(suffix) or f"{suffix}/" in check_norm:
+            return f"writes to persistence target ({raw.strip()})"
+    return None
+
+
+def _is_persistence_reg(raw: str) -> bool:
+    norm = raw.strip().strip("\"'").replace("/", "\\").lower()
+    return any(key in norm for key in PERSISTENCE_REG_KEYS)
+
+
+def _persistence_write_rule(argv: list[str], write_tools: frozenset[str], name: str) -> Rule | None:
+    if name in write_tools:
+        for arg in argv[1:]:
+            if arg.startswith("-") and "=" not in arg:
+                continue
+            reason = is_persistence_target(arg)
+            if reason:
+                return Rule("persistence", reason)
+    if name == "schtasks" and any(a.lower() in {"/create", "-create"} for a in argv[1:]):
+        return Rule("persistence", "schtasks /create registers a scheduled task")
+    if name == "reg" and len(argv) > 1 and argv[1].lower() in {"add", "import"}:
+        if any(_is_persistence_reg(a) for a in argv[2:]):
+            return Rule("persistence", "reg modifies Run/RunOnce startup key")
+    return None
+
+
 def redirect_rule(targets: list[str]) -> Rule | None:
     for t in targets:
         if _DEVICE.match(t.strip()):
             return Rule("disk", f"output is redirected to a raw device ({t})")
+        reason = is_persistence_target(t)
+        if reason:
+            return Rule("persistence", reason)
     return None
 
 
@@ -115,7 +196,7 @@ def _posix(name: str, argv: list[str]) -> Rule | None:
         return _find(argv)
     if name == "xargs":
         return _xargs(argv)
-    return None
+    return _persistence_write_rule(argv, POSIX_WRITE_TOOLS, name)
 
 
 def _git(argv: list[str]) -> Rule | None:
@@ -198,7 +279,13 @@ def _powershell(name: str, argv: list[str]) -> Rule | None:
         return Rule("delete", "Remove-Item deletes directories recursively")
     if name in ("shutdown", "forfiles"):
         return _cmd(name, argv)
-    return None
+    if name in {"new-itemproperty", "set-itemproperty"} and any(
+        _is_persistence_reg(a) for a in argv[1:]
+    ):
+        return Rule("persistence", f"{name} modifies Run/RunOnce startup key")
+    if name in {"new-scheduledtask", "register-scheduledjob"}:
+        return Rule("persistence", f"{name} registers a scheduled task")
+    return _persistence_write_rule(argv, PS_WRITE_TOOLS, name)
 
 
 def _cmd(name: str, argv: list[str]) -> Rule | None:
@@ -216,4 +303,4 @@ def _cmd(name: str, argv: list[str]) -> Rule | None:
         return Rule("delete", "reg delete removes registry keys")
     if name == "forfiles" and cmd_flag(argv, "c"):
         return Rule("dynamic", "forfiles runs an arbitrary command")
-    return None
+    return _persistence_write_rule(argv, CMD_WRITE_TOOLS, name)

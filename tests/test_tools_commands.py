@@ -452,7 +452,7 @@ async def test_dangerous_command_triggers_toast_hook(ctx, monkeypatch):
     calls = []
     monkeypatch.setattr(
         "gwb.tools.command_tools.notify_approval",
-        lambda aid, cmd, url: calls.append((aid, cmd, url)),
+        lambda aid, cmd, url, **kw: calls.append((aid, cmd, url)),
     )
     blocks, err = await as_session(
         "S1", ctx, "run_command", CommandLine="rm -rf tmp", toolSummary="clean"

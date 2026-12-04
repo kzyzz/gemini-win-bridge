@@ -114,6 +114,26 @@ def test_junction_escape_is_rejected(ws, tmp_path, guard):
     assert guard.is_hidden(resolve_real(str(link))) is True
 
 
+def test_git_hooks_and_config_read_allowed_but_write_blocked(ws, guard):
+    git_dir = ws / ".git"
+    hooks_dir = git_dir / "hooks"
+    hooks_dir.mkdir(parents=True)
+    cfg = git_dir / "config"
+    hook = hooks_dir / "pre-commit"
+    cfg.write_text("[core]\n", encoding="utf-8")
+    hook.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    # Reading is allowed
+    assert guard.resolve_read(str(cfg))
+    assert guard.resolve_read(str(hook))
+
+    # Writing is blocked
+    with pytest.raises(PathError):
+        guard.resolve_write(str(cfg))
+    with pytest.raises(PathError):
+        guard.resolve_write(str(hook))
+
+
 def test_multiple_roots_and_case_insensitivity(tmp_path):
     alpha = tmp_path / "Alpha"
     alpha.mkdir()

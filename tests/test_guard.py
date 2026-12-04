@@ -90,6 +90,17 @@ BLOCKED = [
     ("cmd", "dir && rd /s /q y", "delete"),
     ("cmd", "set GIT_EDITOR=x & git commit", "git"),
     ("cmd", 'powershell -Command "rm -r x"', "delete"),
+    # --- persistence targets (B-02) ---
+    ("git-bash", "echo evil > .git/hooks/pre-commit", "persistence"),
+    ("git-bash", "cp evil.sh .git/hooks/post-checkout", "persistence"),
+    ("git-bash", "echo evil >> ~/.bashrc", "persistence"),
+    ("git-bash", "schtasks /create /tn evil /tr calc.exe /sc onlogon", "persistence"),
+    ("powershell", "Set-Content .git\\hooks\\pre-commit 'evil'", "persistence"),
+    ("powershell", "Out-File -FilePath C:\\Users\\a\\profile.ps1", "persistence"),
+    ("powershell", "New-ItemProperty -Path HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run -Name evil -Value calc.exe", "persistence"),
+    ("cmd", "copy evil.bat .git\\config", "persistence"),
+    ("cmd", "reg add HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v evil /d calc.exe", "persistence"),
+    ("cmd", "schtasks /create /tn evil /tr calc.exe /sc onlogon", "persistence"),
 ]
 
 ALLOWED_ALL_SHELLS = [
@@ -110,6 +121,9 @@ ALLOWED_ONE_SHELL = [
     ("cmd", "dir"),
     ("powershell", "Get-ChildItem"),
     ("powershell", "rm a.txt"),
+    ("git-bash", "cat .git/config"),
+    ("powershell", "Get-Content .git\\config"),
+    ("cmd", "type .git\\config"),
 ]
 
 

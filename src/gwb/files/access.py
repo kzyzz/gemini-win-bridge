@@ -66,6 +66,15 @@ def sensitive_paths(config_dir: Path | None) -> list[str]:
     return out
 
 
+def _is_write_blocked(real: str) -> bool:
+    """True when *real* targets a persistence path blocked for file writes."""
+    norm = real.replace("\\", "/").lower()
+    for suffix in ("/.git/hooks", "/.git/config"):
+        if norm.endswith(suffix) or f"{suffix}/" in norm:
+            return True
+    return False
+
+
 class PathGuard:
     """Gate between raw user paths and the filesystem.
 
@@ -86,7 +95,10 @@ class PathGuard:
 
     def resolve_write(self, raw: str) -> str:
         """Resolve a write target; raise PathError when not permitted."""
-        return self._resolve(raw)
+        real = self._resolve(raw)
+        if _is_write_blocked(real):
+            raise PathError(t("tool.path_sensitive", self.lang))
+        return real
 
     def is_hidden(self, real: str) -> bool:
         """True if resolved path *real* lies inside a sensitive location."""

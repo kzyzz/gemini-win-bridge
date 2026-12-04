@@ -130,6 +130,10 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "boolean",
                     "description": "Add to the end instead of replacing.",
                 },
+                "Confirm": {
+                    "type": "boolean",
+                    "description": "Retry after owner approval in review permission mode.",
+                },
                 "ArtifactMetadata": {"anyOf": [{"type": "object"}, {"type": "null"}]},
             },
             "required": ["Path", "Content"],
@@ -161,6 +165,10 @@ TOOLS: list[dict[str, Any]] = [
                 "ReplaceAll": {
                     "type": "boolean",
                     "description": "Replace every occurrence instead of exactly one.",
+                },
+                "Confirm": {
+                    "type": "boolean",
+                    "description": "Retry after owner approval in review permission mode.",
                 },
                 "ArtifactMetadata": {"anyOf": [{"type": "object"}, {"type": "null"}]},
             },

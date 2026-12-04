@@ -9,15 +9,18 @@ blocks they return are only ``text`` or ``image``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 
 from gwb.context import AppContext
 from gwb.files import edit, read, search, write
+from gwb.files.history import record_snapshot
 from gwb.i18n import t
 from gwb.runtime.session import current_session_id
 from gwb.tools.dispatcher import Handler, ToolError, opt_bool, opt_int, req, text
+from gwb.web.notify import notify_approval
 
 _READ_FILES_MAX = 20
 _READ_FILES_MAX_BYTES = 90 * 1024
@@ -47,6 +50,41 @@ async def _read_file(ctx: AppContext, args: dict) -> list[dict]:
     return read.read_file(real, start, end, offset)
 
 
+def _authorize_file_write(
+    ctx: AppContext,
+    op: str,
+    real: str,
+    digest: str,
+    confirm: bool,
+    sid: str,
+) -> None:
+    """Enforce ``review`` permissionMode approval for write_file / edit_file (B-05)."""
+    if getattr(ctx.config, "permission_mode", "default") != "review":
+        return
+    if not ctx.dangerous_ok:
+        raise ToolError(t("tool.no_approval", ctx.lang))
+    approval_key = f"{op} {real} [{digest}]"
+    if confirm:
+        if ctx.approvals.consume(approval_key, sid) is None:
+            raise ToolError(
+                "No valid approval for this exact file operation. "
+                "Run it again without Confirm to request a new approval."
+            )
+        return
+    reason = f"review mode requires approval for {op} on {real}"
+    approval = ctx.approvals.create(sid, approval_key, f"review: {reason}")
+    notify_approval(approval.id, f"{op} {real}", ctx.web_base, audit=ctx.audit)
+    raise ToolError(
+        t(
+            "tool.dangerous",
+            ctx.lang,
+            reason=reason,
+            url=ctx.web_base,
+            id=approval.id,
+        )
+    )
+
+
 async def _write_file(ctx: AppContext, args: dict) -> list[dict]:
     # ArtifactMetadata (object or null) is accepted for compatibility
     # with the published schema and deliberately ignored.
@@ -54,10 +92,22 @@ async def _write_file(ctx: AppContext, args: dict) -> list[dict]:
     content = req(args, "Content")
     overwrite = opt_bool(args, "Overwrite", False)
     append = opt_bool(args, "Append", False)
+    confirm = opt_bool(args, "Confirm", False)
     real = ctx.guard.resolve_write(path)
     sid = current_session_id()
     claim_or_raise(ctx, real, sid)
-    out = write.write_file(real, content, overwrite, append)
+    op = "append" if append else "write_file"
+    digest = hashlib.sha256(
+        f"{overwrite}:{append}:{content}".encode("utf-8")
+    ).hexdigest()[:12]
+    _authorize_file_write(ctx, op, real, digest, confirm, sid)
+    out = write.write_file(
+        real,
+        content,
+        overwrite,
+        append,
+        before_write=lambda p: record_snapshot(p, sid, op),
+    )
     ctx.session().claims.claim(real)
     return [text(out)]
 
@@ -69,10 +119,21 @@ async def _edit_file(ctx: AppContext, args: dict) -> list[dict]:
     target = req(args, "Target")
     replacement = req(args, "Replacement")
     replace_all = opt_bool(args, "ReplaceAll", False)
+    confirm = opt_bool(args, "Confirm", False)
     real = ctx.guard.resolve_write(path)
     sid = current_session_id()
     claim_or_raise(ctx, real, sid)
-    out = edit.edit_file(real, target, replacement, replace_all)
+    digest = hashlib.sha256(
+        f"{replace_all}:{target}\0{replacement}".encode("utf-8")
+    ).hexdigest()[:12]
+    _authorize_file_write(ctx, "edit_file", real, digest, confirm, sid)
+    out = edit.edit_file(
+        real,
+        target,
+        replacement,
+        replace_all,
+        before_write=lambda p: record_snapshot(p, sid, "edit_file"),
+    )
     ctx.session().claims.claim(real)
     return [text(out)]
 

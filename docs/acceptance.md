@@ -55,16 +55,22 @@
   注册、调用一次；再重启服务。预期：注册与调用成功；cloudflare 重启后地址更新
   并重新注册，tailscale 地址稳定。（2026-12-04 实测通过）
 - [x] **步骤 9 · 重启行为与干净停止** — 操作：重启服务，随后 `gwb stop`。
-  预期：重启后配置、owner 口令不变；token 失效需重新授权一次（已知限制）；
+  预期：重启后配置、owner 口令与 DPAPI 加密持久化的 OAuth token 保持有效（无需重新授权，除非改口令、撤销或 `tokens.dat` 损坏）；
   `stop` 后 `gwb status` 报告未运行，无残留子进程（任务管理器核对）。（2026-12-04 实测通过）
 - [ ] **步骤 10 · 卸载清理** — 操作：按 README「卸载」一节执行。预期：服务、
   计划任务、`%USERPROFILE%\.gemini-win-bridge` 全部清除，无残留。（暂缓：继续使用中）
 
 ## 已知限制
 
-- **OAuth token 仅在内存**：授权码与 access/refresh token 不持久化，服务重启后
-  Gemini 需重新授权一次；客户端注册（`clients.json`）持久化。授权码与待同意
-  请求 10 分钟（600 秒）过期。
+- **OAuth token 使用 Windows DPAPI 加密持久化（`tokens.dat`，格式版本 `v=1`）**：
+  同机同 Windows 用户重启 `gwb serve` 后自动加载、无需重新授权；换用户或换机器
+  不可解；`tokens.dat` 损坏、版本高于当前支持或改口令（`gwb password`）时自动清空，
+  客户端需重新授权一次。授权码与待同意请求 10 分钟（600 秒）过期，保存在内存中。
+- **写前快照边界**：`write_file` / `edit_file` 落盘前会在配置目录 `history/` 下保存
+  原文件字节（每会话最近 50 次且总量不超过 200 MB），可在 `/web` 一键恢复；经
+  `run_command` 触发的命令删除不做拦截式备份。
+- **Toast 通知**：`gwb init` / `serve` 注册每用户 HKCU AppId `gwb.bridge`（失败回退
+  PowerShell AppId）；同审批 id 去重，10 秒窗口内多条审批合并为汇总通知，重启重置。
 - **trycloudflare 地址每次重启变化**；Tailscale 地址稳定，但需在管理后台开启
   Funnel 与 HTTPS 证书。
 - **Google 按 hostname 绑定连接器**，同一 hostname 只能挂一个连接器。

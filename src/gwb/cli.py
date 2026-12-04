@@ -111,6 +111,7 @@ def build_parser() -> argparse.ArgumentParser:
     csub.add_parser("path", help="print the config.json path").set_defaults(func=cmd_config)
     ps = csub.add_parser("set", help="set one key=value pair")
     ps.add_argument("pair", metavar="key=value")
+    ps.add_argument("--yes", action="store_true", help="confirm risky setting changes (e.g. permissionMode=turbo)")
     ps.set_defaults(func=cmd_config)
 
     p = sub.add_parser("doctor", help="run the health checks")
@@ -206,6 +207,9 @@ def cmd_init(args) -> int:
         print(f"ConfigError: {e}")
         return 1
     save_config(cfg)
+    from gwb.web.notify import ensure_app_id
+
+    ensure_app_id()
     print_lang("init.done", path=str(config_path()))
     token, created = owner.ensure_owner_token(config_dir())
     if created:
@@ -245,11 +249,21 @@ def cmd_config(args) -> int:
             print(f"expected key=value, got {args.pair!r}")
         print(f"valid keys: {_valid_keys()}")
         return 1
+    if key == "permissionMode" and value == "turbo" and not getattr(args, "yes", False):
+        if not sys.stdin.isatty():
+            print("Enabling permissionMode=turbo requires --yes in non-interactive mode.", file=sys.stderr)
+            return 1
+        ans = input("Enable Turbo mode (auto-runs dangerous commands for 30 min)? [y/N] ")
+        if ans.strip().lower() not in ("y", "yes"):
+            print("Aborted.")
+            return 1
     try:
         set_config_value(key, value)
     except ConfigError as e:
         print(f"ConfigError: {e}")
         return 1
+    if key == "permissionMode" and value == "turbo":
+        print("Turbo mode enabled (auto-reverts to default after 30 minutes in serve).")
     return 0
 
 
@@ -422,6 +436,9 @@ async def _serve_async(args) -> int:
         )
         return 1
     ctx = make_context(cfg)
+    from gwb.web.notify import ensure_app_id
+
+    ensure_app_id()
     port = pick_port(cfg)  # W-10: busy port → the next one
     if port != cfg.listen_port:
         print(

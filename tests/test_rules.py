@@ -210,3 +210,29 @@ def test_whitelist_all_shells(argv):
     assert check("git-bash", argv) is None
     assert check("powershell", argv) is None
     assert check("cmd", argv) is None
+
+
+@pytest.mark.parametrize("shell,argv", [
+    ("git-bash", ["cp", "x", ".git/hooks/pre-commit"]),
+    ("git-bash", ["mv", "x", ".git/config"]),
+    ("git-bash", ["touch", "/home/u/.zshrc"]),
+    ("git-bash", ["schtasks", "/create", "/tn", "t", "/tr", "calc"]),
+    ("powershell", ["Set-Content", ".git/hooks/pre-commit", "echo"]),
+    ("powershell", ["Copy-Item", "a", "C:\\Users\\u\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\a.bat"]),
+    ("powershell", ["Set-ItemProperty", "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "-Name", "a", "-Value", "b"]),
+    ("cmd", ["copy", "a.bat", "C:\\Users\\u\\Start Menu\\Programs\\Startup\\a.bat"]),
+    ("cmd", ["reg", "add", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "/v", "a"]),
+    ("cmd", ["schtasks", "/create", "/tn", "t", "/tr", "calc"]),
+])
+def test_persistence_blocked(shell, argv):
+    assert r(shell, argv) == "persistence"
+
+
+@pytest.mark.parametrize("shell,argv", [
+    ("git-bash", ["cat", ".git/config"]),
+    ("powershell", ["Get-Content", ".git/config"]),
+    ("cmd", ["type", ".git\\config"]),
+    ("git-bash", ["git", "commit", "-m", "ok"]),
+])
+def test_persistence_reads_and_normal_git_allowed(shell, argv):
+    assert check(shell, argv) is None

@@ -113,6 +113,10 @@ def _refresh_view(
     return view
 
 
+#: Current tokens.dat payload format version.
+TOKENS_FORMAT_VERSION = 1
+
+
 class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, AccessToken]):
     """In-memory OAuth state with clients persisted to *clients_path*.
 
@@ -232,6 +236,18 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
             data = json.loads(raw.decode("utf-8"))
             if not isinstance(data, dict):
                 raise ValueError("tokens.dat must hold a JSON object")
+            version = data.get("v", 1)
+            if not isinstance(version, int) or isinstance(version, bool) or version > TOKENS_FORMAT_VERSION:
+                logging.getLogger(__name__).warning(
+                    "tokens.dat at %s has unsupported version %r (max %d); clearing persisted tokens",
+                    self.tokens_path,
+                    version,
+                    TOKENS_FORMAT_VERSION,
+                )
+                self._access = {}
+                self._refresh = {}
+                self._refresh_access = {}
+                return
             now = time.time()
             access: dict[str, AccessToken] = {}
             for rec in data.get("access", []):
@@ -272,6 +288,7 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
         now = time.time()
         payload = json.dumps(
             {
+                "v": TOKENS_FORMAT_VERSION,
                 "access": [
                     tok.model_dump(mode="json")
                     for tok in self._access.values()
@@ -481,6 +498,20 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
         if value in self._refresh:
             self._revoke_refresh(value)
             self.save_tokens()
+
+    def revoke_client(self, client_id: str) -> bool:
+        """Remove *client_id* and invalidate every access/refresh token issued to it."""
+        removed = self._clients.pop(client_id, None) is not None
+        for tok in [k for k, v in self._access.items() if v.client_id == client_id]:
+            self._access.pop(tok, None)
+            removed = True
+        for rtok in [k for k, (cid, _, _) in self._refresh.items() if cid == client_id]:
+            self._revoke_refresh(rtok)
+            removed = True
+        if removed:
+            self.save_clients()
+            self.save_tokens()
+        return removed
 
     def _revoke_refresh(self, token: str) -> None:
         """Drop a refresh token and the access token issued with it."""

@@ -36,8 +36,12 @@ from gwb.commands.terminate import has_console, terminate_tree
 from gwb.config import PERMISSION_MODES, Config, save_config
 from gwb.constants import APPROVAL_TTL_S
 from gwb.context import AppContext
+from gwb.files.history import SnapshotEntry, list_snapshots, restore_snapshot
+from gwb.files.paths import PathError
 from gwb.i18n import t
 from gwb.security.approvals import Approval
+from gwb.tools.command_tools import TURBO_TTL_S, _check_turbo_expiry
+from gwb.web.notify import last_toast_error
 from gwb.web.cookies import (
     CSRF_COOKIE,
     OWNER_COOKIE,
@@ -176,6 +180,10 @@ def render_home(
     *,
     permission_mode: str = "default",
     workspaces: list[str] | None = None,
+    history_entries: list[SnapshotEntry] | None = None,
+    toast_error: str | None = None,
+    turbo_remaining: int | None = None,
+    turbo_expired: bool = False,
 ) -> str:
     """The console home: pending approvals, running tasks, recent activity.
 
@@ -191,9 +199,20 @@ def render_home(
             t("web.logout", lang),
         )
     )
+    if toast_error:
+        parts.append(
+            f'<p class="msg">Toast notification error: {escape(toast_error)}</p>'
+        )
+    if turbo_expired:
+        parts.append(
+            '<p class="msg">Turbo mode expired after 30 minutes and reverted to default.</p>'
+        )
 
     # --- permission mode -----------------------------------------------------
     parts.append(f"<h2>{escape(t('web.permission_mode', lang))}</h2>")
+    if permission_mode == "turbo" and turbo_remaining is not None:
+        mins = max(1, (turbo_remaining + 59) // 60)
+        parts.append(f'<p class="msg">Turbo active (~{mins} min remaining)</p>')
     options = "".join(
         f'<option value="{escape(m)}"'
         f'{" selected" if m == permission_mode else ""}>'
@@ -344,7 +363,64 @@ def render_home(
             f'<p class="muted" data-i18n="web.no_activity">'
             f"{escape(t('web.no_activity', lang))}</p>"
         )
+
+    # --- file snapshot history (B-01) ----------------------------------------
+    parts.append("<h2>File History / Snapshots</h2>")
+    hist = list(history_entries or ())
+    if hist:
+        hrows = [
+            "<tr>"
+            "<th>Time</th>"
+            "<th>Session</th>"
+            "<th>Op</th>"
+            "<th>Path</th>"
+            "<th></th>"
+            "</tr>"
+        ]
+        for item in hist:
+            hrows.append(
+                "<tr>"
+                f"<td>{escape(item.timestamp)}</td>"
+                f"<td>{escape(item.session_id)}</td>"
+                f"<td>{escape(item.operation)}</td>"
+                f"<td><pre>{escape(item.path)}</pre></td>"
+                "<td>"
+                + _post_form(
+                    "/web/history/restore",
+                    {"entry_id": item.id, "csrf_token": csrf},
+                    "Restore",
+                )
+                + "</td>"
+                "</tr>"
+            )
+        parts.append("<table>" + "".join(hrows) + "</table>")
+    else:
+        parts.append('<p class="muted">No snapshots recorded yet.</p>')
+
     return layout(t("web.title", lang), "\n".join(parts), lang)
+
+
+def render_turbo_confirm(csrf: str, lang: str) -> str:
+    """Two-step confirmation page before enabling Turbo mode (B-05)."""
+    body = "\n".join(
+        (
+            _title_h1(lang),
+            "<h2>Confirm Turbo Mode</h2>",
+            "<p class=\"msg\">Turbo mode skips dangerous-command approval prompts for 30 minutes "
+            "(all bypassed commands are still logged in the audit log; automatically reverts to default).</p>",
+            _post_form(
+                "/web/permission",
+                {
+                    "permission_mode": "turbo",
+                    "confirm_turbo": "1",
+                    "csrf_token": csrf,
+                },
+                "Confirm Enable Turbo (30 min)",
+            ),
+            '<p><a href="/web">Cancel</a></p>',
+        )
+    )
+    return layout("Confirm Turbo Mode", body, lang)
 
 
 def no_password_page(lang: str) -> str:
@@ -472,6 +548,12 @@ def web_routes(
         if gate is not None:
             return gate
         now = time.time()
+        active_mode = _check_turbo_expiry(ctx, now=now)
+        turbo_rem = (
+            max(0, int(ctx.turbo_expires_at - now))
+            if active_mode == "turbo" and ctx.turbo_expires_at is not None
+            else None
+        )
         pending = ctx.approvals.pending(now)
         tasks = [
             (session.id, task)
@@ -495,6 +577,10 @@ def web_routes(
                 now,
                 permission_mode=ctx.config.permission_mode,
                 workspaces=ctx.config.workspace,
+                history_entries=list_snapshots(limit=20),
+                toast_error=last_toast_error(),
+                turbo_remaining=turbo_rem,
+                turbo_expired=ctx.turbo_expired_notice,
             ),
             headers=_headers(),
         )
@@ -622,9 +708,38 @@ def web_routes(
             return PlainTextResponse(
                 t("web.not_found", lang), status_code=400, headers=_headers()
             )
+        if mode == "turbo" and str(form.get("confirm_turbo") or "") != "1":
+            csrf = str(form.get("csrf_token") or "")
+            return HTMLResponse(
+                render_turbo_confirm(csrf, lang),
+                headers=_headers(),
+            )
         ctx.config.permission_mode = mode
         cfg.permission_mode = mode
+        if mode == "turbo":
+            ctx.turbo_expires_at = time.time() + TURBO_TTL_S
+            ctx.turbo_expired_notice = False
+        else:
+            ctx.turbo_expires_at = None
+            ctx.turbo_expired_notice = False
+        ctx.audit.add("owner", "permission_mode", {"mode": mode}, True, f"set-{mode}")
         save_config(ctx.config)
+        return _redirect("/web")
+
+    async def history_restore(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        entry_id = str(form.get("entry_id") or "")
+        try:
+            msg = restore_snapshot(entry_id, guard=ctx.guard)
+        except PathError as exc:
+            return PlainTextResponse(str(exc), status_code=400, headers=_headers())
+        ctx.audit.add("owner", "history_restore", {"entry_id": entry_id}, True, msg)
         return _redirect("/web")
 
     async def workspace(request: Request):
@@ -697,6 +812,7 @@ def web_routes(
         Route("/web/deny", deny, methods=["POST"]),
         Route("/web/kill", kill, methods=["POST"]),
         Route("/web/permission", permission, methods=["POST"]),
+        Route("/web/history/restore", history_restore, methods=["POST"]),
         Route("/web/workspace", workspace, methods=["POST"]),
         Route("/web/logout", logout, methods=["POST"]),
         Route("/web/health", health, methods=["GET"]),

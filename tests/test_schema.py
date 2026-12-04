@@ -13,11 +13,11 @@ from gwb.server.schema import sanitize
 EXPECTED: dict[str, tuple[list[str], list[str]]] = {
     "read_file": (["Path", "StartLine", "EndLine", "ByteOffset"], ["Path"]),
     "write_file": (
-        ["Path", "Content", "Overwrite", "Append", "ArtifactMetadata"],
+        ["Path", "Content", "Overwrite", "Append", "Confirm", "ArtifactMetadata"],
         ["Path", "Content"],
     ),
     "edit_file": (
-        ["Path", "Target", "Replacement", "ReplaceAll", "ArtifactMetadata"],
+        ["Path", "Target", "Replacement", "ReplaceAll", "Confirm", "ArtifactMetadata"],
         ["Path", "Target", "Replacement"],
     ),
     "list_dir": (["Path"], ["Path"]),

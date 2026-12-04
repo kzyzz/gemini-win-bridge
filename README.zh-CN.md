@@ -179,6 +179,14 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 （均在 `%USERPROFILE%` 下），外加 `%APPDATA%\Microsoft\Credentials`、
 `%LOCALAPPDATA%\Microsoft\Credentials` 与本程序配置目录本身。
 
+**写前快照。** `write_file` 或 `edit_file` 修改文件前，原文件字节会备份到
+`<config_dir>/history/<会话>/`（每会话最多 50 次 / 200 MB，且被文件黑名单隔离），
+可在 `/web` 历史列表一键恢复。经 `run_command` 触发的命令删除不做拦截式备份。
+
+**持久化路径隔离。** 工作区内的 `.git/hooks` 与 `.git/config` 禁止通过文件工具写入
+（读取仍放行）；命令若写入持久化位置（`.git/hooks`、`.git/config`、shell profile、
+Startup 目录、`schtasks /create`、注册表 `Run`/`RunOnce`）须走逐条审批。
+
 **危险命令。** 按配置的 shell 解析命令行并匹配规则表：递归删除（`rm -rf`、
 `Remove-Item -Recurse`、`del /s /q` 及 PowerShell 别名 `ri`/`rm`/`rd`/`del`/
 `erase`）、磁盘工具（`mkfs`、`format`、`diskpart`、`Format-Volume`）、电源
@@ -218,8 +226,9 @@ schtasks /delete /tn "gwb serve" /f
 - **`doctor` 全绿但 Gemini 连不上**：Google 按 hostname 绑定连接器。该主机名
   已挂另一个连接器时会返回 401——先在 `gemini.google.com/customize/connectors`
   删除旧注册，再重新注册。
-- **隧道模式重启后 401**：token 仅保存在内存；服务重启后 Gemini 需重新授权
-  一次（在授权页再粘一次 owner 口令）。已知限制。
+- **隧道模式重启后 401**：token 已通过当前 Windows 用户的 DPAPI 加密持久化到
+  `tokens.dat`（仅限同机同用户解密）。若 `tokens.dat` 损坏或刚执行过
+  `gwb password` 改口令，在授权页重新授权一次即可。
 - **`port taken`**：serve 会从 `listenPort` 起向上自动换端口（最多试 10 个）；
   实际端口以 `gwb status` 为准，固定端口用 `gwb config set listenPort=<n>`。
 - **Code Mode `SnippetRejected`**：片段只能使用白名单内建名；`await` 只能用在

@@ -19,16 +19,23 @@ from __future__ import annotations
 
 import json
 import os
+import time
 
 from gwb.commands import runner
 from gwb.commands.tasks import Task
 from gwb.commands.terminate import has_console, terminate_tree
+from gwb.config import save_config
 from gwb.constants import TASK_FIELD_CHARS, WAIT_MS_DEFAULT, WAIT_MS_MAX, WAIT_MS_MIN
 from gwb.context import AppContext
 from gwb.i18n import t
-from gwb.security.guard import check_command
+from gwb.security import rules
+from gwb.security.guard import ParseContext, check_command
+from gwb.security.lexer_posix import LexError
+from gwb.security.wrappers import TooDeep, head_name
 from gwb.tools.dispatcher import Handler, ToolError, opt_bool, opt_int, req, text
-from gwb.web.notify import notify_approval
+from gwb.web.notify import notify_approval, notify_message
+
+TURBO_TTL_S = 30 * 60
 
 #: Hint attached to the JSON of a task that is still running.
 _HINT = "still running; call manage_task with Action=status"
@@ -40,19 +47,52 @@ _ACTIONS = ("list", "status", "send_input", "kill")
 
 
 def _is_bounded_workspace_delete(ctx: AppContext, command: str) -> bool:
-    """True when *command* only deletes targets strictly inside workspace roots."""
-    import shlex
-
+    """True when *command* is a single shell delete strictly inside workspace roots."""
+    shell = ctx.config.shell
     try:
-        tokens = shlex.split(command, posix=True)
-    except ValueError:
+        cmds = ParseContext().parse(shell, command)
+    except (LexError, TooDeep):
         return False
-    if not tokens:
+    if len(cmds) != 1:
         return False
-    # Only simple single-command rm/Remove-Item/del/rd/rmdir without chaining.
-    if any(t in (";", "&&", "||", "|", "&", "`") for t in tokens):
+    cmd = cmds[0]
+    if cmd.suspicious or cmd.redirects or cmd.assigns or not cmd.argv:
         return False
-    targets = [t for t in tokens[1:] if not t.startswith("-") and not t.startswith("/")]
+    if any(tok.has_var or not tok.text for tok in cmd.argv):
+        return False
+
+    name = rules.base_name(head_name(cmd.argv[0]))
+    delete_names = {
+        "git-bash": {"rm", "unlink"},
+        "powershell": rules.PS_REMOVE,
+        "cmd": rules.CMD_DELETE | rules.CMD_RMDIR,
+    }.get(shell, set())
+    if name not in delete_names:
+        return False
+
+    targets: list[str] = []
+    after_double_dash = False
+    for raw in [tok.text for tok in cmd.argv[1:]]:
+        if shell == "git-bash" and not after_double_dash:
+            if raw == "--":
+                after_double_dash = True
+                continue
+            if raw.startswith("-"):
+                continue
+        elif shell == "powershell":
+            low = raw.lower()
+            if low.startswith("-path:") or low.startswith("-literalpath:"):
+                val = raw.split(":", 1)[1]
+                if val:
+                    targets.append(val)
+                continue
+            if raw.startswith("-"):
+                continue
+        elif shell == "cmd":
+            if raw.startswith("/") or raw.startswith("-"):
+                continue
+        targets.append(raw)
+
     if not targets:
         return False
     roots = {os.path.normcase(os.path.realpath(r)) for r in ctx.config.workspace}
@@ -70,19 +110,64 @@ def _is_bounded_workspace_delete(ctx: AppContext, command: str) -> bool:
     return True
 
 
+def _check_turbo_expiry(ctx: AppContext, now: float | None = None) -> str:
+    """Return active permission_mode; auto-revert expired ``turbo`` to ``default``."""
+    mode = getattr(ctx.config, "permission_mode", "default")
+    if mode != "turbo":
+        return mode
+    if not ctx.dangerous_ok:
+        # stdio mode never honors turbo.
+        return "default"
+    cur = time.time() if now is None else now
+    if ctx.turbo_expires_at is None:
+        ctx.turbo_expires_at = cur + TURBO_TTL_S
+        return "turbo"
+    if cur >= ctx.turbo_expires_at:
+        ctx.config.permission_mode = "default"
+        ctx.turbo_expires_at = None
+        ctx.turbo_expired_notice = True
+        try:
+            save_config(ctx.config)
+        except OSError:
+            pass
+        ctx.audit.add(
+            "system",
+            "permission_mode",
+            {"mode": "default"},
+            True,
+            "turbo-expired-fallback",
+        )
+        notify_message(
+            "gwb: Turbo mode expired",
+            "Reverted permissionMode to default after 30 minutes.",
+            ctx.web_base,
+            audit=ctx.audit,
+        )
+        return "default"
+    return "turbo"
+
+
 def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | None:
     """The rejection text for *command*, or ``None`` when it may run.
 
     Permission modes:
-    - ``turbo``: skips dangerous-command approval prompts.
+    - ``turbo``: skips dangerous-command approval prompts (30-min TTL, audited, disabled in stdio).
     - ``auto``: auto-allows bounded deletes strictly inside workspace roots.
     - ``default``: safe commands pass; dangerous commands require ``/web`` approval.
     - ``review``: every command requires ``/web`` approval.
     """
-    mode = getattr(ctx.config, "permission_mode", "default")
-    if mode == "turbo":
-        return None
+    mode = _check_turbo_expiry(ctx)
     verdict = check_command(command, ctx.config.shell)
+    if mode == "turbo" and ctx.dangerous_ok:
+        if not verdict.allowed:
+            ctx.audit.add(
+                sid,
+                "run_command_turbo_bypass",
+                {"command": command, "reason": verdict.reason},
+                True,
+                "turbo-bypass",
+            )
+        return None
     if verdict.allowed and mode != "review":
         return None
     if not verdict.allowed and mode == "auto" and verdict.category == "delete":
@@ -100,7 +185,7 @@ def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | 
     reason = verdict.reason if not verdict.allowed else "review mode requires approval"
     category = verdict.category if not verdict.allowed else "review"
     approval = ctx.approvals.create(sid, command, f"{category}: {reason}")
-    notify_approval(approval.id, command, ctx.web_base)
+    notify_approval(approval.id, command, ctx.web_base, audit=ctx.audit)
     return t(
         "tool.dangerous",
         ctx.lang,

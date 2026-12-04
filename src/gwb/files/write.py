@@ -72,7 +72,13 @@ def atomic_write(path: str, data: bytes) -> None:
         _cleanup(tmp)
 
 
-def write_file(path: str, content: str, overwrite: bool, append: bool) -> str:
+def write_file(
+    path: str,
+    content: str,
+    overwrite: bool,
+    append: bool,
+    before_write: object | None = None,
+) -> str:
     """Write *content* to *path* and return a short description.
 
     - ``overwrite`` and ``append`` together is an error.
@@ -97,6 +103,8 @@ def write_file(path: str, content: str, overwrite: bool, append: bool) -> str:
         raise PathError("file exists; set Overwrite=true to replace it")
     if exists and overwrite and is_readonly(path):
         raise PathError("file is read-only; refusing to overwrite")
+    if callable(before_write):
+        before_write(path)
     if append:
         _append(path, data)
         return f"appended {len(data)} bytes to {path}"

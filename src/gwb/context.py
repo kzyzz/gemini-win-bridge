@@ -41,6 +41,10 @@ class AppContext:
     #: off the configured one); ``server_info`` prefers it over the
     #: configured port, and None means "not serving / not picked yet".
     port: int | None = None
+    #: Epoch timestamp when ``turbo`` permissionMode expires (B-05).
+    turbo_expires_at: float | None = None
+    #: Set True when ``turbo`` auto-reverts to ``default`` on expiry.
+    turbo_expired_notice: bool = False
 
     def session(self) -> Session:
         """The session bound to the current context, created on demand.

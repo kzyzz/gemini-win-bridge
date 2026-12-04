@@ -200,6 +200,18 @@ writable, even when they sit inside a workspace root: `.ssh`, `.gnupg`,
 `%LOCALAPPDATA%\Microsoft\Credentials` and the gwb config directory
 itself.
 
+**Pre-write snapshots.** Before `write_file` or `edit_file` modifies a file,
+the original bytes are saved under `<config_dir>/history/<session>/` (up to
+50 entries / 200 MiB per session, blacklisted from file tools) and can be
+restored one step at a time from `/web`. Shell deletions via `run_command`
+are not snapshotted.
+
+**Persistence-path isolation.** File writes to `.git/hooks` and `.git/config`
+are blocked even inside a workspace root (reads remain allowed). Commands
+targeting persistence locations (`.git/hooks`, `.git/config`, shell profiles,
+Startup folders, `schtasks /create`, registry `Run`/`RunOnce`) require
+per-command `/web` approval.
+
 **Dangerous commands.** The command line is parsed per the configured
 shell and matched against rule tables for recursive deletion
 (`rm -rf`, `Remove-Item -Recurse`, `del /s /q`, PowerShell aliases like
@@ -248,10 +260,10 @@ schtasks /delete /tn "gwb serve" /f
   connectors by hostname. If this hostname already carries another
   connector, requests fail with 401: remove the old registration in
   `gemini.google.com/customize/connectors` and register again.
-- **401 in a tunnel mode after a restart** — access tokens are held in
-  memory only; after a server restart Gemini must re-authorize once (paste
-  the owner password on the consent page again). This is a known
-  limitation.
+- **401 in a tunnel mode after a restart** — issued tokens are persisted
+  encrypted with your Windows DPAPI key (`tokens.dat`, same machine and
+  same Windows user only). If `tokens.dat` is missing/corrupt or you rotated
+  the owner password (`gwb password`), re-authorize once on the consent page.
 - **`port taken`** — serve walks up from `listenPort` and picks the next
   free port (max 10 tries). The actual port is authoritative in
   `gwb status`; pin it with `gwb config set listenPort=<n>`.
