@@ -24,3 +24,21 @@ Based on `v0.1.1` real-world Windows acceptance and Gemini Web usage, `v0.2.0` f
   - Add `read_files` (batched multi-file read within a single call, respecting the same workspace whitelist, sensitive-path blacklist, and total byte cap) with `read_only_hint=True`.
   - Add `project_summary` (compact directory tree + optional `git status` / key metadata in one call) with `read_only_hint=True`.
   - Keep Code Mode (`execute`) as the primary batching escape hatch for custom multi-step logic.
+
+## P3 · Configurable Permission Modes (`permissionMode`)
+
+- **Problem**: Users currently have a single fixed dangerous-command policy; strict auditing or fast local iteration requires different levels of friction.
+- **Plan**:
+  - Add `permissionMode` in `config.json` (`gwb config set permissionMode=...` and live toggle on `/web`):
+    - `review`: every `run_command` (and optionally `write_file`/`edit_file`) requires `/web` approval.
+    - `default`: current behavior — normal file/command ops run directly; dangerous commands require `/web` approval.
+    - `auto`: auto-approve bounded workspace cleanup/build commands while still blocking out-of-workspace, disk/power, or high-risk git operations.
+    - `turbo`: skip dangerous-command `/web` approval prompts (while keeping workspace whitelist and credential blacklist as hard floor guards).
+
+## P4 · Convenient Workspace Management
+
+- **Problem**: Updating `workspace` roots currently requires re-running `gwb init`, manually editing `config.json`, and restarting `gwb serve`.
+- **Plan**:
+  - Add `gwb workspace list|add|remove <dir>` CLI commands (supporting `.` for current directory and path validation).
+  - Add a Workspace Manager section to `/web` with **hot-reload** (updates `config.json` and live `PathGuard` without restarting `gwb serve` or dropping OAuth tokens).
+  - Add a visual folder picker (`DirectoryTree`) in the `gwb setup` TUI wizard.
