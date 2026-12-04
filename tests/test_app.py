@@ -35,6 +35,8 @@ TOOL_NAMES = {
     "poll_execution",
     "cancel_execution",
     "server_info",
+    "read_files",
+    "project_summary",
 }
 
 
@@ -68,11 +70,20 @@ def built(ctx):
 async def test_list_tools_returns_the_twelve_tools(built):
     _, dispatcher = built
     tools = (await list_tools()).tools
-    assert len(tools) == 12
+    assert len(tools) == 14
     assert {t.name for t in tools} == TOOL_NAMES
     assert dispatcher.tool_names()  # handlers registered
     by_name = {t.name: t for t in tools}
-    for name in ("read_file", "list_dir", "grep_search", "find_by_name", "server_info", "poll_execution"):
+    for name in (
+        "read_file",
+        "list_dir",
+        "grep_search",
+        "find_by_name",
+        "server_info",
+        "poll_execution",
+        "read_files",
+        "project_summary",
+    ):
         assert by_name[name].annotations is not None
         assert by_name[name].annotations.read_only_hint is True
     for name in ("write_file", "edit_file", "run_command", "manage_task", "execute", "cancel_execution"):

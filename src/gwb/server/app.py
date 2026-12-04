@@ -374,6 +374,49 @@ TOOLS: list[dict[str, Any]] = [
             "required": [],
         },
     },
+    {
+        "name": "read_files",
+        "description": (
+            "Read up to 20 files in one call (respecting the workspace "
+            "whitelist and sensitive-path blacklist, capped at 90 KB total)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Paths": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "List of absolute Windows file paths to read.",
+                },
+            },
+            "required": ["Paths"],
+        },
+    },
+    {
+        "name": "project_summary",
+        "description": (
+            "Return a compact directory tree (up to MaxDepth) and git status "
+            "for a workspace directory in a single call."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Path": {
+                    "type": "string",
+                    "description": "Absolute Windows path of the project root directory.",
+                },
+                "MaxDepth": {
+                    "type": "integer",
+                    "description": "Directory traversal depth (1-4, default 2).",
+                },
+                "MaxEntries": {
+                    "type": "integer",
+                    "description": "Maximum entries to return (10-500, default 200).",
+                },
+            },
+            "required": ["Path"],
+        },
+    },
 ]
 
 # Instructions shown to the model at initialize time.  ``{workspace}`` is
@@ -458,6 +501,8 @@ _TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     "find_by_name": _READ_ONLY,
     "server_info": _READ_ONLY,
     "poll_execution": _READ_ONLY,
+    "read_files": _READ_ONLY,
+    "project_summary": _READ_ONLY,
     "write_file": ToolAnnotations(
         read_only_hint=False,
         destructive_hint=True,

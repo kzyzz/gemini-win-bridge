@@ -280,6 +280,28 @@ async def test_register_persists_and_reloads(ws, tmp_path, monkeypatch):
         assert reloaded.clients_path == path
 
 
+async def test_tokens_persist_dpapi_across_provider_reload(ws, tmp_path, monkeypatch):
+    async with _remote(ws, tmp_path, monkeypatch) as (provider, hc):
+        client = await _register(hc)
+        pair = provider._issue_pair(client["client_id"], [SCOPE], None)
+        tokens_file = tmp_path / "cfg" / "tokens.dat"
+        assert tokens_file.is_file()
+        raw = tokens_file.read_bytes()
+        assert pair.access_token.encode("utf-8") not in raw
+
+        reloaded = BridgeProvider(tmp_path / "cfg" / "clients.json")
+        loaded_access = await reloaded.load_access_token(pair.access_token)
+        assert loaded_access is not None
+        assert loaded_access.client_id == client["client_id"]
+        c_obj = await reloaded.get_client(client["client_id"])
+        assert await reloaded.load_refresh_token(c_obj, pair.refresh_token) is not None
+
+        # Revoking removes from disk too.
+        await reloaded.revoke_token(loaded_access)
+        reloaded2 = BridgeProvider(tmp_path / "cfg" / "clients.json")
+        assert await reloaded2.load_access_token(pair.access_token) is None
+
+
 async def test_register_rejects_missing_redirect_uris(ws, tmp_path, monkeypatch):
     """No redirect_uris: the provider's own rule answers (§5.8).
 
@@ -979,7 +1001,7 @@ async def test_sdk_client_full_flow(ws, tmp_path, monkeypatch):
                     initialized = await session.initialize()
                     assert initialized.server_info.name == "gemini-win-bridge"
                     tools = await session.list_tools()
-                    assert len(tools.tools) == 12
+                    assert len(tools.tools) == 14
         # The authorization issued exactly one access token, still live in
         # the provider's registry, and the SDK client kept the tokens.
         assert len(provider._access) == 1

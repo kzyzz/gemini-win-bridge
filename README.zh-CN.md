@@ -13,9 +13,10 @@ Windows 原生 MCP 服务：让网页版 Gemini 读写本地文件、在工作�
 
 ## 功能特性
 
-- **12 个 MCP 工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、
-  `grep_search`、`find_by_name`、`run_command`、`manage_task`、`execute`、
-  `poll_execution`、`cancel_execution`、`server_info`。
+- **14 个 MCP 工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、
+  `read_files`、`project_summary`、`grep_search`、`find_by_name`、
+  `run_command`、`manage_task`、`execute`、`poll_execution`、
+  `cancel_execution`、`server_info`。
 - **工作区白名单 + 敏感路径黑名单**：文件工具只碰配置的工作区根目录，凭据目录
   （`.ssh`、`.aws` 等）一律拒绝。
 - **危险命令拦截（Git Bash / PowerShell / cmd 三套语法）**：按 shell 完整解析
@@ -121,6 +122,7 @@ gwb config set shell=powershell
 | `listenHost` | `127.0.0.1` | 监听地址（`public` 模式固定 `0.0.0.0`） |
 | `publicBaseUrl` | 空 | `connect=public` 时必填，必须 `https://` |
 | `shell` | `git-bash` | `run_command` 使用的 shell：`git-bash` / `powershell` / `cmd` |
+| `permissionMode` | `default` | 命令审批模式：`review` / `default` / `auto` / `turbo` |
 | `language` | 自动 | 界面语言：`en` / `zh` |
 | `holdMs` | `45000` | `manage_task` 等待运行中任务的时长（500–55000） |
 
@@ -141,6 +143,7 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 | `gwb status` | 报告运行中的服务（pid、端口、地址） |
 | `gwb stop` | 停止运行中的服务及其进程树 |
 | `gwb config show\|path\|set 键=值` | 查看或修改 `config.json` |
+| `gwb workspace list\|add\|remove <目录>` | 管理工作区白名单根目录（支持 `.`） |
 | `gwb serve [--port N] [--no-tunnel]` | 启动 MCP 服务（本地或隧道） |
 | `gwb stdio` | 以 stdio 模式运行 MCP 服务（本地客户端） |
 
@@ -152,6 +155,8 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 | `write_file` | 新建、覆盖（原子写）或追加文件 |
 | `edit_file` | 精确匹配替换，保留原换行风格与 BOM |
 | `list_dir` | 列出单个目录（最多 500 项） |
+| `read_files` | 单次批量读取最多 20 个文件（总上限 90 KB） |
+| `project_summary` | 单次返回精简目录树与 Git 状态概览 |
 | `grep_search` | 文本或正则搜索（最多 100 个命中） |
 | `find_by_name` | 文件名通配搜索（最多 100 个命中） |
 | `run_command` | 运行 shell 命令：等待窗口、后台任务与输入 |

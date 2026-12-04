@@ -44,6 +44,7 @@ from mcp.server.auth.provider import (
     TokenError,
 )
 
+from gwb.auth.dpapi import DPAPIError, protect, unprotect
 from gwb.config import secure_dir
 from gwb.files.write import atomic_write
 
@@ -122,8 +123,18 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
     ``publicBaseUrl`` for public mode).
     """
 
-    def __init__(self, clients_path: Path | None = None) -> None:
+    def __init__(
+        self,
+        clients_path: Path | None = None,
+        tokens_path: Path | None = None,
+    ) -> None:
         self.clients_path = Path(clients_path) if clients_path else None
+        if tokens_path is not None:
+            self.tokens_path: Path | None = Path(tokens_path)
+        elif self.clients_path is not None:
+            self.tokens_path = self.clients_path.with_name("tokens.dat")
+        else:
+            self.tokens_path = None
         self._clients: dict[str, OAuthClientInformationFull] = {}
         self._pending: dict[str, PendingAuthorization] = {}
         self._codes: dict[str, AuthorizationCode] = {}
@@ -135,6 +146,8 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
         self._issuer: str | None = None
         if self.clients_path:
             self.load_clients()
+        if self.tokens_path:
+            self.load_tokens()
 
     # --- client registration -------------------------------------------------
 
@@ -209,6 +222,82 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
             )
         self._clients[client_info.client_id] = client_info
         self.save_clients()
+
+    def load_tokens(self) -> None:
+        """Read DPAPI-encrypted ``tokens.dat``; unreadable/corrupt starts empty."""
+        if self.tokens_path is None or not self.tokens_path.exists():
+            return
+        try:
+            raw = unprotect(self.tokens_path.read_bytes())
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("tokens.dat must hold a JSON object")
+            now = time.time()
+            access: dict[str, AccessToken] = {}
+            for rec in data.get("access", []):
+                tok = AccessToken.model_validate(rec)
+                if tok.expires_at is None or tok.expires_at >= now:
+                    access[tok.token] = tok
+            refresh: dict[str, tuple[str, list[str], float]] = {}
+            for rec in data.get("refresh", []):
+                token = str(rec["token"])
+                exp = float(rec["expires_at"])
+                if exp >= now:
+                    refresh[token] = (
+                        str(rec["client_id"]),
+                        [str(s) for s in rec["scopes"]],
+                        exp,
+                    )
+            refresh_access: dict[str, str] = {
+                str(k): str(v)
+                for k, v in (data.get("refresh_access") or {}).items()
+                if str(k) in refresh and str(v) in access
+            }
+            self._access = access
+            self._refresh = refresh
+            self._refresh_access = refresh_access
+        except (OSError, ValueError, KeyError, TypeError, ValidationError, DPAPIError):
+            logging.getLogger(__name__).warning(
+                "tokens.dat at %s is unreadable; starting with no persisted tokens",
+                self.tokens_path,
+            )
+            self._access = {}
+            self._refresh = {}
+            self._refresh_access = {}
+
+    def save_tokens(self) -> None:
+        """Persist active access/refresh tokens encrypted with Windows DPAPI."""
+        if self.tokens_path is None:
+            return
+        now = time.time()
+        payload = json.dumps(
+            {
+                "access": [
+                    tok.model_dump(mode="json")
+                    for tok in self._access.values()
+                    if tok.expires_at is None or tok.expires_at >= now
+                ],
+                "refresh": [
+                    {
+                        "token": token,
+                        "client_id": client_id,
+                        "scopes": scopes,
+                        "expires_at": exp,
+                    }
+                    for token, (client_id, scopes, exp) in self._refresh.items()
+                    if exp >= now
+                ],
+                "refresh_access": {
+                    k: v
+                    for k, v in self._refresh_access.items()
+                    if k in self._refresh and v in self._access
+                },
+            },
+            separators=(",", ":"),
+            ensure_ascii=False,
+        ).encode("utf-8")
+        secure_dir(self.tokens_path.parent)
+        atomic_write(str(self.tokens_path), protect(payload))
 
     # --- authorization --------------------------------------------------------
 
@@ -385,11 +474,13 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
         itself and the access token issued alongside it.
         """
         if isinstance(token, AccessToken):
-            self._access.pop(token.token, None)
+            if self._access.pop(token.token, None) is not None:
+                self.save_tokens()
             return
         value = str(token)
         if value in self._refresh:
             self._revoke_refresh(value)
+            self.save_tokens()
 
     def _revoke_refresh(self, token: str) -> None:
         """Drop a refresh token and the access token issued with it."""
@@ -432,6 +523,7 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
         )
         self._refresh[refresh] = (client_id, list(scopes), now + REFRESH_TTL)
         self._refresh_access[refresh] = access
+        self.save_tokens()
         return OAuthToken(
             access_token=access,
             expires_in=ACCESS_TTL,

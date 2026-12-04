@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from gwb.config import Config, config_dir
+from gwb.config import Config, config_dir, parse_config
 from gwb.constants import AUDIT_MAX, SESSION_IDLE_S
 from gwb.files.access import PathGuard, sensitive_paths
 from gwb.runtime.audit import AuditLog
@@ -50,6 +50,17 @@ class AppContext:
         dispatcher bound for this call (``"stateless"`` by default).
         """
         return self.sessions.get(current_session_id())
+
+    def reload_workspace(self, roots: list[str]) -> list[str]:
+        """Validate *roots*, update ``self.config.workspace``, and rebuild ``self.guard``."""
+        validated = parse_config({**self.config.to_json(), "workspace": list(roots)})
+        self.config.workspace = list(validated.workspace)
+        self.guard = PathGuard(
+            self.config.workspace,
+            sensitive_paths(config_dir()),
+            lang=self.lang,
+        )
+        return list(self.config.workspace)
 
 
 def make_context(

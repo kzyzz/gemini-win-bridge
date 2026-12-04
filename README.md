@@ -15,9 +15,10 @@ by the owner before it runs.
 
 ## Features
 
-- **12 MCP tools** — `read_file`, `write_file`, `edit_file`, `list_dir`,
-  `grep_search`, `find_by_name`, `run_command`, `manage_task`, `execute`,
-  `poll_execution`, `cancel_execution`, `server_info`.
+- **14 MCP tools** — `read_file`, `write_file`, `edit_file`, `list_dir`,
+  `read_files`, `project_summary`, `grep_search`, `find_by_name`,
+  `run_command`, `manage_task`, `execute`, `poll_execution`,
+  `cancel_execution`, `server_info`.
 - **Workspace whitelist plus sensitive-path blacklist** — file tools only
   touch paths inside the configured roots and never touch credential
   directories (`.ssh`, `.aws`, ...).
@@ -137,6 +138,7 @@ gwb config set shell=powershell
 | `listenHost` | `127.0.0.1` | bind address (`public` mode forces `0.0.0.0`) |
 | `publicBaseUrl` | empty | required for `connect=public`, must be `https://` |
 | `shell` | `git-bash` | shell for `run_command`: `git-bash` / `powershell` / `cmd` |
+| `permissionMode` | `default` | command approval policy: `review` / `default` / `auto` / `turbo` |
 | `language` | auto | UI language: `en` / `zh` |
 | `holdMs` | `45000` | how long `manage_task` waits for a running task (500–55000) |
 
@@ -158,6 +160,7 @@ owner password hash), `clients.json` (registered OAuth clients) and
 | `gwb status` | report the running server (pid, port, URL) |
 | `gwb stop` | stop the running server and its process tree |
 | `gwb config show\|path\|set key=value` | inspect or change `config.json` |
+| `gwb workspace list\|add\|remove <dir>` | manage allowed workspace roots (supports `.`) |
 | `gwb serve [--port N] [--no-tunnel]` | start the MCP server, local or tunneled |
 | `gwb stdio` | run the MCP server on stdio (for local clients) |
 
@@ -169,6 +172,8 @@ owner password hash), `clients.json` (registered OAuth clients) and
 | `write_file` | create, overwrite (atomic) or append to a file |
 | `edit_file` | exact-match replace that preserves the file's line endings and BOM |
 | `list_dir` | list one directory (max 500 entries) |
+| `read_files` | batch-read up to 20 files in one call (90 KB total cap) |
+| `project_summary` | compact directory tree and git status in one call |
 | `grep_search` | text or regex search (max 100 hits) |
 | `find_by_name` | glob file-name search (max 100 hits) |
 | `run_command` | run a shell command with a wait window, background tasks and input |

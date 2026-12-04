@@ -410,3 +410,21 @@ def test_second_ensure_returns_hash_only(cfg_dir):
     # The stored form is not the plaintext; the shape only matters in
     # that it differs from a fresh token_urlsafe(24) value.
     assert token
+
+
+async def test_wizard_browse_button_appends_picked_folder(tmp_path):
+    app = SetupWizard(prefill={"workspace": [str(tmp_path)]})
+    extra = tmp_path / "picked"
+    extra.mkdir()
+    async with app.run_test(size=(80, 44)) as pilot:
+        await pilot.pause()
+        app.screen._on_folder_picked(str(extra))
+        await pilot.pause()
+        ws_val = app.query_one("#workspace").value
+        assert str(tmp_path) in ws_val
+        assert str(extra) in ws_val
+        app.query_one("#browse").press()
+        await pilot.pause()
+        assert len(app.screen_stack) > 1
+        app.screen.query_one("#pick-cancel").press()
+        await pilot.pause()

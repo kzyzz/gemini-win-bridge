@@ -32,6 +32,8 @@ EXPECTED: dict[str, tuple[list[str], list[str]]] = {
     "poll_execution": (["execution_id", "yield_time_ms"], ["execution_id"]),
     "cancel_execution": (["execution_id"], ["execution_id"]),
     "server_info": ([], []),
+    "read_files": (["Paths"], ["Paths"]),
+    "project_summary": (["Path", "MaxDepth", "MaxEntries"], ["Path"]),
 }
 
 

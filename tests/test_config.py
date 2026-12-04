@@ -120,3 +120,12 @@ def test_save_creates_secure_directory(cfg_dir):
     save_config(parse_config({"workspace": [ABS]}))
     assert cfg_dir.is_dir()
     assert (cfg_dir / "config.json").is_file()
+
+
+def test_permission_mode_validation_and_persistence(cfg_dir):
+    for mode in ("review", "default", "auto", "turbo"):
+        cfg = set_config_value("permissionMode", mode)
+        assert cfg.permission_mode == mode
+        assert load_config().permission_mode == mode
+    with pytest.raises(ConfigError):
+        parse_config({"workspace": [ABS], "permissionMode": "unsafe"})

@@ -16,7 +16,9 @@ and the MCP endpoint does not share its cookies.
 from __future__ import annotations
 
 import html
+import os
 import time
+from pathlib import Path
 from typing import Any
 
 from starlette.requests import Request
@@ -31,7 +33,7 @@ from starlette.routing import Route
 from gwb.auth.owner import verify_token
 from gwb.commands.tasks import Task
 from gwb.commands.terminate import has_console, terminate_tree
-from gwb.config import Config
+from gwb.config import PERMISSION_MODES, Config, save_config
 from gwb.constants import APPROVAL_TTL_S
 from gwb.context import AppContext
 from gwb.i18n import t
@@ -171,6 +173,9 @@ def render_home(
     csrf: str,
     lang: str,
     now: float,
+    *,
+    permission_mode: str = "default",
+    workspaces: list[str] | None = None,
 ) -> str:
     """The console home: pending approvals, running tasks, recent activity.
 
@@ -185,6 +190,50 @@ def render_home(
             {"csrf_token": csrf},
             t("web.logout", lang),
         )
+    )
+
+    # --- permission mode -----------------------------------------------------
+    parts.append(f"<h2>{escape(t('web.permission_mode', lang))}</h2>")
+    options = "".join(
+        f'<option value="{escape(m)}"'
+        f'{" selected" if m == permission_mode else ""}>'
+        f"{escape(t(f'web.perm_{m}', lang))}</option>"
+        for m in PERMISSION_MODES
+    )
+    parts.append(
+        '<form method="post" action="/web/permission">'
+        f'<input type="hidden" name="csrf_token" value="{escape(csrf)}">'
+        f'<select name="permission_mode">{options}</select> '
+        f'<button type="submit">{escape(t("web.permission_save", lang))}</button>'
+        "</form>"
+    )
+
+    # --- workspaces ----------------------------------------------------------
+    parts.append(f"<h2>{escape(t('web.workspaces', lang))}</h2>")
+    ws_list = list(workspaces or ())
+    if ws_list:
+        ws_rows = []
+        for root in ws_list:
+            rm_btn = (
+                _post_form(
+                    "/web/workspace",
+                    {"action": "remove", "path": root, "csrf_token": csrf},
+                    t("web.workspace_remove", lang),
+                )
+                if len(ws_list) > 1
+                else ""
+            )
+            ws_rows.append(
+                f"<tr><td><pre>{escape(root)}</pre></td><td>{rm_btn}</td></tr>"
+            )
+        parts.append("<table>" + "".join(ws_rows) + "</table>")
+    parts.append(
+        '<form method="post" action="/web/workspace">'
+        f'<input type="hidden" name="csrf_token" value="{escape(csrf)}">'
+        '<input type="hidden" name="action" value="add">'
+        f'<input type="text" name="path" placeholder="{escape(t("web.workspace_placeholder", lang))}" size="40"> '
+        f'<button type="submit">{escape(t("web.workspace_add", lang))}</button>'
+        "</form>"
     )
 
     # --- pending approvals ---------------------------------------------------
@@ -437,7 +486,17 @@ def web_routes(
             # jar): mint one so the forms below work after this load.
             csrf = make_csrf_token(csrf_secret)
         response = HTMLResponse(
-            render_home(pending, tasks, audit, csrf, lang, now), headers=_headers()
+            render_home(
+                pending,
+                tasks,
+                audit,
+                csrf,
+                lang,
+                now,
+                permission_mode=ctx.config.permission_mode,
+                workspaces=ctx.config.workspace,
+            ),
+            headers=_headers(),
         )
         if reissue:
             _set_cookie(response, CSRF_COOKIE, csrf, OWNER_MAX_AGE)
@@ -550,6 +609,69 @@ def web_routes(
                 return _redirect("/web")
         return _not_found()
 
+    async def permission(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        mode = str(form.get("permission_mode") or "")
+        if mode not in PERMISSION_MODES:
+            return PlainTextResponse(
+                t("web.not_found", lang), status_code=400, headers=_headers()
+            )
+        ctx.config.permission_mode = mode
+        cfg.permission_mode = mode
+        save_config(ctx.config)
+        return _redirect("/web")
+
+    async def workspace(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        action = str(form.get("action") or "")
+        raw_path = str(form.get("path") or "").strip()
+        roots = list(ctx.config.workspace)
+        if action == "add":
+            if not raw_path or not os.path.isabs(raw_path) or not Path(raw_path).is_dir():
+                return PlainTextResponse(
+                    t("web.workspace_bad", lang, detail=raw_path or "<empty>"),
+                    status_code=400,
+                    headers=_headers(),
+                )
+            resolved = str(Path(raw_path).resolve())
+            existing = {os.path.normcase(os.path.realpath(r)) for r in roots}
+            if os.path.normcase(resolved) not in existing:
+                roots.append(resolved)
+        elif action == "remove":
+            target_norm = os.path.normcase(os.path.realpath(raw_path)) if raw_path else ""
+            filtered = [
+                r
+                for r in roots
+                if r != raw_path and os.path.normcase(os.path.realpath(r)) != target_norm
+            ]
+            if not filtered or len(filtered) == len(roots):
+                return PlainTextResponse(
+                    t("web.workspace_bad", lang, detail=raw_path or "<empty>"),
+                    status_code=400,
+                    headers=_headers(),
+                )
+            roots = filtered
+        else:
+            return PlainTextResponse(
+                t("web.not_found", lang), status_code=400, headers=_headers()
+            )
+        ctx.reload_workspace(roots)
+        cfg.workspace = list(ctx.config.workspace)
+        save_config(ctx.config)
+        return _redirect("/web")
+
     async def logout(request: Request):
         gate = require_owner(request)
         if gate is not None:
@@ -574,6 +696,8 @@ def web_routes(
         Route("/web/approve", approve, methods=["POST"]),
         Route("/web/deny", deny, methods=["POST"]),
         Route("/web/kill", kill, methods=["POST"]),
+        Route("/web/permission", permission, methods=["POST"]),
+        Route("/web/workspace", workspace, methods=["POST"]),
         Route("/web/logout", logout, methods=["POST"]),
         Route("/web/health", health, methods=["GET"]),
     ]

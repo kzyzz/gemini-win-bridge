@@ -446,3 +446,64 @@ async def test_kill_and_send_input_need_a_running_task(ctx):
     blocks, err = await as_session("S1", ctx, "manage_task", Action="kill", TaskId=tid)
     assert err is False
     assert payload(blocks)["status"] == "killed"
+
+
+async def test_dangerous_command_triggers_toast_hook(ctx, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "gwb.tools.command_tools.notify_approval",
+        lambda aid, cmd, url: calls.append((aid, cmd, url)),
+    )
+    blocks, err = await as_session(
+        "S1", ctx, "run_command", CommandLine="rm -rf tmp", toolSummary="clean"
+    )
+    assert err is True
+    assert len(calls) == 1
+    assert calls[0][1] == "rm -rf tmp"
+    assert calls[0][2] == ctx.web_base
+
+    from gwb.web.notify import build_toast_script
+
+    script = build_toast_script("id1", "echo 'hi' & <test>", "http://127.0.0.1:7676/web")
+    assert "id1" in script
+    assert "&lt;test&gt;" in script
+    assert "&#x27;hi&#x27;" in script
+
+
+async def test_permission_modes_control_command_approval(ctx, ws):
+    # review: even safe commands require /web approval
+    ctx.config.permission_mode = "review"
+    blocks, err = await as_session(
+        "S1", ctx, "run_command", CommandLine="echo hi", toolSummary="echo"
+    )
+    assert err is True
+    assert len(ctx.approvals.pending()) == 1
+    aid = ctx.approvals.pending()[0].id
+    ctx.approvals.approve(aid)
+    blocks, err = await as_session(
+        "S1", ctx, "run_command", CommandLine="echo hi", toolSummary="echo", Confirm=True
+    )
+    assert err is False
+    assert payload(blocks)["exitCode"] == 0
+
+    # auto: bounded workspace delete runs without approval, outside delete still blocked
+    ctx.config.permission_mode = "auto"
+    victim = ws / "scratch.txt"
+    victim.write_text("bye", encoding="utf-8")
+    blocks, err = await as_session(
+        "S1", ctx, "run_command", CommandLine="rm scratch.txt", toolSummary="clean"
+    )
+    assert err is False
+    assert not victim.exists()
+
+    blocks, err = await as_session(
+        "S1", ctx, "run_command", CommandLine="rm -rf /tmp/outside", toolSummary="bad"
+    )
+    assert err is True
+
+    # turbo: skips dangerous-command approval prompt
+    ctx.config.permission_mode = "turbo"
+    blocks, err = await as_session(
+        "S1", ctx, "run_command", CommandLine="rm -rf nonexistent_dir", toolSummary="turbo"
+    )
+    assert err is False

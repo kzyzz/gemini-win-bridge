@@ -28,6 +28,7 @@ from gwb.context import AppContext
 from gwb.i18n import t
 from gwb.security.guard import check_command
 from gwb.tools.dispatcher import Handler, ToolError, opt_bool, opt_int, req, text
+from gwb.web.notify import notify_approval
 
 #: Hint attached to the JSON of a task that is still running.
 _HINT = "still running; call manage_task with Action=status"
@@ -38,22 +39,55 @@ _KILL_DRAIN_MS = 5000
 _ACTIONS = ("list", "status", "send_input", "kill")
 
 
+def _is_bounded_workspace_delete(ctx: AppContext, command: str) -> bool:
+    """True when *command* only deletes targets strictly inside workspace roots."""
+    import shlex
+
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return False
+    if not tokens:
+        return False
+    # Only simple single-command rm/Remove-Item/del/rd/rmdir without chaining.
+    if any(t in (";", "&&", "||", "|", "&", "`") for t in tokens):
+        return False
+    targets = [t for t in tokens[1:] if not t.startswith("-") and not t.startswith("/")]
+    if not targets:
+        return False
+    roots = {os.path.normcase(os.path.realpath(r)) for r in ctx.config.workspace}
+    for target in targets:
+        if any(ch in target for ch in ("*", "?", "~")):
+            return False
+        if not os.path.isabs(target):
+            target = os.path.join(_cwd(ctx), target)
+        try:
+            real = ctx.guard.resolve_write(target)
+        except Exception:
+            return False
+        if os.path.normcase(real) in roots:
+            return False
+    return True
+
+
 def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | None:
     """The rejection text for *command*, or ``None`` when it may run.
 
-    Safe commands pass.  A dangerous command is rejected outright in
-    stdio mode (``ctx.dangerous_ok`` is False there — no approval page
-    exists, so it can never become runnable).  In serve mode,
-    ``Confirm=True`` consumes an approved approval for this exact
-    command in this session exactly once; without one the retry is
-    rejected with instructions to request a fresh approval.  Any other
-    dangerous call creates a new approval and is rejected with its id
-    and the ``/web`` address, so the owner can approve and the model
-    can retry with ``Confirm=true``.
+    Permission modes:
+    - ``turbo``: skips dangerous-command approval prompts.
+    - ``auto``: auto-allows bounded deletes strictly inside workspace roots.
+    - ``default``: safe commands pass; dangerous commands require ``/web`` approval.
+    - ``review``: every command requires ``/web`` approval.
     """
-    verdict = check_command(command, ctx.config.shell)
-    if verdict.allowed:
+    mode = getattr(ctx.config, "permission_mode", "default")
+    if mode == "turbo":
         return None
+    verdict = check_command(command, ctx.config.shell)
+    if verdict.allowed and mode != "review":
+        return None
+    if not verdict.allowed and mode == "auto" and verdict.category == "delete":
+        if _is_bounded_workspace_delete(ctx, command):
+            return None
     if not ctx.dangerous_ok:
         return t("tool.no_approval", ctx.lang)
     if confirm:
@@ -63,13 +97,14 @@ def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | 
                 "Run it again without Confirm to request a new approval."
             )
         return None
-    approval = ctx.approvals.create(
-        sid, command, f"{verdict.category}: {verdict.reason}"
-    )
+    reason = verdict.reason if not verdict.allowed else "review mode requires approval"
+    category = verdict.category if not verdict.allowed else "review"
+    approval = ctx.approvals.create(sid, command, f"{category}: {reason}")
+    notify_approval(approval.id, command, ctx.web_base)
     return t(
         "tool.dangerous",
         ctx.lang,
-        reason=verdict.reason,
+        reason=reason,
         url=ctx.web_base,
         id=approval.id,
     )

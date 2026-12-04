@@ -15,10 +15,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from textual.app import App, ComposeResult
-from textual.containers import Vertical
+from textual.containers import Horizontal, Vertical
 from textual.reactive import reactive
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, Input, Label, RadioButton, RadioSet, Select, Static
+from textual.widgets import Button, DirectoryTree, Input, Label, RadioButton, RadioSet, Select, Static
 
 from gwb.config import DEFAULT_PORT
 from gwb.i18n import t
@@ -47,6 +47,47 @@ def preview_url(connect: str, port: int, base_url: str, machine_hint: str) -> st
     return f"{root}/mcp"
 
 
+class _FolderTree(DirectoryTree):
+    """DirectoryTree showing only folders."""
+
+    def filter_paths(self, paths):
+        return [p for p in paths if p.is_dir()]
+
+
+class FolderPickerScreen(ModalScreen[str | None]):
+    """Modal folder picker returning the selected directory path."""
+
+    CSS = """
+    FolderPickerScreen { padding: 1 2; }
+    #folder-tree { height: 1fr; border: solid gray; margin-bottom: 1; }
+    #picker-buttons { height: auto; }
+    #picker-buttons Button { margin-right: 1; }
+    """
+
+    def __init__(self, lang: str, start: Path | None = None) -> None:
+        super().__init__()
+        self._lang = lang
+        self._start = start if start and start.is_dir() else Path.home()
+        self._selected: Path = self._start
+
+    def compose(self) -> ComposeResult:
+        yield _FolderTree(self._start, id="folder-tree")
+        with Horizontal(id="picker-buttons"):
+            yield Button(t("tui.ok", self._lang), id="pick-ok", variant="primary")
+            yield Button(t("tui.cancel", self._lang), id="pick-cancel")
+
+    def on_directory_tree_directory_selected(
+        self, event: DirectoryTree.DirectorySelected
+    ) -> None:
+        self._selected = event.path
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        if event.button.id == "pick-ok":
+            self.dismiss(str(self._selected))
+        elif event.button.id == "pick-cancel":
+            self.dismiss(None)
+
+
 class WizardScreen(ModalScreen[dict | None]):
     """The wizard form; ``dismiss(dict)`` with the validated settings."""
 
@@ -56,6 +97,9 @@ class WizardScreen(ModalScreen[dict | None]):
     #preview { color: green; padding-bottom: 1; }
     #buttons { height: auto; align-horizontal: left; }
     #buttons Button { margin-right: 1; }
+    #ws-row { height: auto; }
+    #ws-row Input { width: 1fr; }
+    #browse { min-width: 10; width: auto; margin-left: 1; }
     """
 
     #: The UI language; switching it immediately re-labels everything.
@@ -92,7 +136,9 @@ class WizardScreen(ModalScreen[dict | None]):
             yield Label(t("tui.port", self.lang), id="port-label")
             yield Input(str(self._port()), id="port")
             yield Label(t("tui.workspace", self.lang), id="workspace-label")
-            yield Input(self._workspace_text(), id="workspace")
+            with Horizontal(id="ws-row"):
+                yield Input(self._workspace_text(), id="workspace")
+                yield Button(t("tui.browse", self.lang), id="browse")
             yield Label(t("tui.base_url", self.lang), id="base-url-label")
             yield Input(self._prefill.get("publicBaseUrl") or "", id="base_url")
             yield Static(id="preview")
@@ -163,6 +209,7 @@ class WizardScreen(ModalScreen[dict | None]):
             self.query_one(f"#{wid}", Label).update(t(key, lang))
         self.query_one("#save", Button).label = t("tui.save", lang)
         self.query_one("#cancel", Button).label = t("tui.cancel", lang)
+        self.query_one("#browse", Button).label = t("tui.browse", lang)
 
     # --- live preview --------------------------------------------------------
 
@@ -209,6 +256,19 @@ class WizardScreen(ModalScreen[dict | None]):
             self._finish(None)
         elif event.button.id == "save":
             self._save()
+        elif event.button.id == "browse":
+            self.app.push_screen(
+                FolderPickerScreen(self.lang), self._on_folder_picked
+            )
+
+    def _on_folder_picked(self, folder: str | None) -> None:
+        if not folder:
+            return
+        ws_input = self.query_one("#workspace", Input)
+        existing = [p.strip() for p in ws_input.value.split(";") if p.strip()]
+        if folder not in existing:
+            existing.append(folder)
+        ws_input.value = ";".join(existing)
 
     def _fail(self, message: str) -> None:
         self.error_text = message

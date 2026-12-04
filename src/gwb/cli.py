@@ -23,6 +23,7 @@ import subprocess
 import sys
 import time
 from dataclasses import replace
+from pathlib import Path
 
 from gwb.auth import owner
 from gwb.auth.provider import BridgeProvider
@@ -145,6 +146,18 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("setup", help="interactive setup wizard (Task 28)")
     p.set_defaults(func=cmd_setup)
 
+    p = sub.add_parser("workspace", help="list, add, or remove workspace roots")
+    wsub = p.add_subparsers(dest="workspace_cmd", metavar="ACTION", required=True)
+    wsub.add_parser("list", help="list configured workspace roots").set_defaults(
+        func=cmd_workspace
+    )
+    wa = wsub.add_parser("add", help="add a workspace root (supports '.')")
+    wa.add_argument("dir", metavar="DIR")
+    wa.set_defaults(func=cmd_workspace)
+    wr = wsub.add_parser("remove", help="remove a workspace root")
+    wr.add_argument("dir", metavar="DIR")
+    wr.set_defaults(func=cmd_workspace)
+
     return parser
 
 
@@ -240,6 +253,59 @@ def cmd_config(args) -> int:
     return 0
 
 
+def cmd_workspace(args) -> int:
+    """List, add, or remove workspace roots in config.json."""
+    try:
+        cfg = load_config()
+    except ConfigError as e:
+        print(f"ConfigError: {e}")
+        return 1
+    if cfg is None:
+        print_lang("cli.no_config")
+        print(_INIT_USAGE)
+        return 1
+    action = args.workspace_cmd
+    if action == "list":
+        for root in cfg.workspace:
+            print(root)
+        return 0
+    raw = str(args.dir)
+    if action == "add":
+        target = Path(raw).expanduser().resolve()
+        if not target.is_dir():
+            print(f"Error: directory does not exist: {target}", file=sys.stderr)
+            return 1
+        resolved = str(target)
+        existing = {os.path.normcase(os.path.realpath(r)) for r in cfg.workspace}
+        roots = list(cfg.workspace)
+        if os.path.normcase(resolved) not in existing:
+            roots.append(resolved)
+        updated = parse_config({**cfg.to_json(), "workspace": roots})
+        save_config(updated)
+        for root in updated.workspace:
+            print(root)
+        return 0
+    if action == "remove":
+        target_norm = os.path.normcase(os.path.realpath(str(Path(raw).expanduser())))
+        filtered = [
+            r
+            for r in cfg.workspace
+            if r != raw and os.path.normcase(os.path.realpath(r)) != target_norm
+        ]
+        if len(filtered) == len(cfg.workspace):
+            print(f"Error: workspace not found: {raw}", file=sys.stderr)
+            return 1
+        if not filtered:
+            print("Error: cannot remove the last workspace root.", file=sys.stderr)
+            return 1
+        updated = parse_config({**cfg.to_json(), "workspace": filtered})
+        save_config(updated)
+        for root in updated.workspace:
+            print(root)
+        return 0
+    return 1
+
+
 def cmd_doctor(args) -> int:
     """Run the health checks; 1 when any of them fails."""
     try:
@@ -255,7 +321,9 @@ def cmd_doctor(args) -> int:
 def cmd_password(args) -> int:
     """Rotate the owner password: generated, or ``--set VALUE``."""
     token = args.set_value if args.set_value else owner.generate_token()
-    owner.save_owner_token(config_dir(), token)
+    cfg_dir = config_dir()
+    owner.save_owner_token(cfg_dir, token)
+    (cfg_dir / "tokens.dat").unlink(missing_ok=True)
     print_lang("init.password_once", token=token)
     return 0
 

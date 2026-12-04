@@ -26,6 +26,7 @@ from gwb.constants import (
 from gwb.files import paths
 
 CONNECT_MODES = frozenset({"local", "tailscale", "cloudflare", "public"})
+PERMISSION_MODES = ("review", "default", "auto", "turbo")
 
 # JSON key names accepted in config.json (and by set_config_value).
 JSON_KEYS = frozenset(
@@ -38,6 +39,7 @@ JSON_KEYS = frozenset(
         "workspace",
         "language",
         "shell",
+        "permissionMode",
     }
 )
 
@@ -87,6 +89,7 @@ class Config:
     workspace: list[str] = field(default_factory=lambda: [str(Path.home())])
     language: str = field(default_factory=_detect_language)
     shell: str = "git-bash"
+    permission_mode: str = "default"
 
     def bind_host(self) -> str:
         """Host the server should bind to.
@@ -114,6 +117,7 @@ class Config:
             "workspace": list(self.workspace),
             "language": self.language,
             "shell": self.shell,
+            "permissionMode": self.permission_mode,
         }
 
 
@@ -214,6 +218,12 @@ def parse_config(data: dict) -> Config:
     if shell not in SHELLS:
         raise ConfigError(f"shell must be one of {list(SHELLS)}, got {shell!r}")
 
+    permission_mode = data.get("permissionMode", "default")
+    if permission_mode not in PERMISSION_MODES:
+        raise ConfigError(
+            f"permissionMode must be one of {list(PERMISSION_MODES)}, got {permission_mode!r}"
+        )
+
     return Config(
         connect=connect,
         listen_port=listen_port,
@@ -223,6 +233,7 @@ def parse_config(data: dict) -> Config:
         workspace=resolved,
         language=language,
         shell=shell,
+        permission_mode=permission_mode,
     )
 
 

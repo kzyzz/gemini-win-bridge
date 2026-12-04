@@ -268,3 +268,29 @@ def test_no_arguments_with_tty_dispatches_to_setup(cfg_dir, tty, monkeypatch):
     monkeypatch.setattr("gwb.cli.cmd_setup", lambda args: calls.append(args) or 0)
     assert main([]) == 0
     assert len(calls) == 1
+
+
+def test_workspace_cli_list_add_remove(cfg_dir, tmp_path, capsys, monkeypatch):
+    ws1 = tmp_path / "ws1"
+    ws2 = tmp_path / "ws2"
+    ws1.mkdir()
+    ws2.mkdir()
+    assert main(["init", "--workspace", str(ws1), "--yes"]) == 0
+    capsys.readouterr()
+
+    assert main(["workspace", "list"]) == 0
+    assert str(ws1.resolve()) in capsys.readouterr().out
+
+    monkeypatch.chdir(ws2)
+    assert main(["workspace", "add", "."]) == 0
+    out = capsys.readouterr().out
+    assert str(ws1.resolve()) in out
+    assert str(ws2.resolve()) in out
+
+    assert main(["workspace", "remove", str(ws1)]) == 0
+    out = capsys.readouterr().out
+    assert str(ws1.resolve()) not in out
+    assert str(ws2.resolve()) in out
+
+    # Cannot remove the last remaining workspace root.
+    assert main(["workspace", "remove", str(ws2)]) == 1

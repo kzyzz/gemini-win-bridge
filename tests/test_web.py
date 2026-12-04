@@ -507,3 +507,62 @@ def test_home_renders_activity_and_empty_states(ws, tmp_path, monkeypatch):
     assert "write_file" in page.text
     assert "<td>ok</td>" in page.text
     assert "<td>ERR</td>" in page.text
+
+
+def test_permission_mode_toggle_updates_live_context(ws, tmp_path, monkeypatch):
+    app, ctx, cfg = _console(ws, tmp_path, monkeypatch)
+    client = _logged_in(app)
+    csrf = client.cookies[CSRF_COOKIE]
+
+    bad = client.post(
+        "/web/permission",
+        data={"permission_mode": "invalid", "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert bad.status_code == 400
+
+    res = client.post(
+        "/web/permission",
+        data={"permission_mode": "turbo", "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert res.status_code == 303
+    assert ctx.config.permission_mode == "turbo"
+    page = client.get("/web")
+    assert 'value="turbo" selected' in page.text
+
+
+def test_workspace_hot_reload_from_web(ws, tmp_path, monkeypatch):
+    app, ctx, cfg = _console(ws, tmp_path, monkeypatch)
+    client = _logged_in(app)
+    csrf = client.cookies[CSRF_COOKIE]
+
+    extra = tmp_path / "extra_ws"
+    extra.mkdir()
+    target_file = extra / "hello.txt"
+    target_file.write_text("hi", encoding="utf-8")
+
+    # Initially outside workspace.
+    with pytest.raises(Exception):
+        ctx.guard.resolve_read(str(target_file))
+
+    res = client.post(
+        "/web/workspace",
+        data={"action": "add", "path": str(extra), "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert res.status_code == 303
+    assert str(extra.resolve()) in ctx.config.workspace
+    # Live PathGuard is hot-reloaded without restarting serve.
+    assert ctx.guard.resolve_read(str(target_file))
+
+    # Remove the added workspace root.
+    res = client.post(
+        "/web/workspace",
+        data={"action": "remove", "path": str(extra.resolve()), "csrf_token": csrf},
+        follow_redirects=False,
+    )
+    assert res.status_code == 303
+    assert str(extra.resolve()) not in ctx.config.workspace
+    with pytest.raises(Exception):
+        ctx.guard.resolve_read(str(target_file))

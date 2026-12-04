@@ -313,6 +313,8 @@ def test_tool_names_follow_registration_order(ctx):
         "write_file",
         "edit_file",
         "list_dir",
+        "read_files",
+        "project_summary",
         "grep_search",
         "find_by_name",
         "run_command",
@@ -419,3 +421,33 @@ async def test_bool_params_accept_true_false_strings(ctx, ws):
     )
     assert err is True
     assert "must be a boolean" in blocks[0]["text"]
+
+
+async def test_read_files_batches_and_reports_errors(ctx, ws):
+    (ws / "a.txt").write_text("alpha\n", encoding="utf-8")
+    (ws / "b.txt").write_text("beta\n", encoding="utf-8")
+    blocks, err = await call(
+        ctx,
+        "read_files",
+        Paths=[str(ws / "a.txt"), str(ws / "b.txt"), str(ws / "missing.txt")],
+    )
+    assert err is False
+    out = blocks[0]["text"]
+    assert "1\talpha" in out
+    assert "1\tbeta" in out
+    assert "ERROR:" in out
+
+
+async def test_project_summary_lists_tree_and_skips_sensitive(ctx, ws):
+    import json
+
+    (ws / "src").mkdir()
+    (ws / "src" / "main.py").write_text("print(1)\n", encoding="utf-8")
+    (ws / "__pycache__").mkdir()
+    (ws / "__pycache__" / "x.pyc").write_bytes(b"x")
+    blocks, err = await call(ctx, "project_summary", Path=str(ws), MaxDepth=2)
+    assert err is False
+    data = json.loads(blocks[0]["text"])
+    assert "src/" in data["entries"]
+    assert "src/main.py" in data["entries"]
+    assert "__pycache__/" not in data["entries"]

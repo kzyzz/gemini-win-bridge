@@ -9,13 +9,21 @@ blocks they return are only ``text`` or ``image``.
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 
 from gwb.context import AppContext
 from gwb.files import edit, read, search, write
 from gwb.i18n import t
 from gwb.runtime.session import current_session_id
 from gwb.tools.dispatcher import Handler, ToolError, opt_bool, opt_int, req, text
+
+_READ_FILES_MAX = 20
+_READ_FILES_MAX_BYTES = 90 * 1024
+_SUMMARY_SKIP_DIRS = frozenset(
+    {".git", ".venv", "venv", "__pycache__", "node_modules", "dist", "build", ".pytest_cache"}
+)
 
 
 def claim_or_raise(ctx: AppContext, real: str, sid: str) -> None:
@@ -77,6 +85,96 @@ async def _list_dir(ctx: AppContext, args: dict) -> list[dict]:
     return [text(search.list_dir(ctx.guard, real))]
 
 
+async def _read_files(ctx: AppContext, args: dict) -> list[dict]:
+    paths = args.get("Paths")
+    if not isinstance(paths, list) or not paths or not all(isinstance(p, str) for p in paths):
+        raise ToolError("Paths must be a non-empty list of absolute Windows paths")
+    if len(paths) > _READ_FILES_MAX:
+        raise ToolError(f"Paths supports at most {_READ_FILES_MAX} files per call")
+    sections: list[str] = []
+    total = 0
+    for raw_path in paths:
+        try:
+            real = ctx.guard.resolve_read(raw_path)
+            blocks = read.read_file(real, None, None, 0)
+            body = "\n".join(
+                b.get("text", "[image]") if b.get("type") == "text" else "[image]"
+                for b in blocks
+            )
+            section = f"=== {real} ===\n{body}"
+        except Exception as exc:
+            section = f"=== {raw_path} ===\nERROR: {exc}"
+        encoded = section.encode("utf-8", errors="replace")
+        if total + len(encoded) > _READ_FILES_MAX_BYTES and sections:
+            sections.append(f"... truncated after {len(sections)} files (90 KB cap)")
+            break
+        sections.append(section)
+        total += len(encoded)
+    return [text("\n\n".join(sections))]
+
+
+async def _project_summary(ctx: AppContext, args: dict) -> list[dict]:
+    path = req(args, "Path")
+    max_depth = max(1, min(4, opt_int(args, "MaxDepth", 2) or 2))
+    max_entries = max(10, min(500, opt_int(args, "MaxEntries", 200) or 200))
+    real = ctx.guard.resolve_read(path)
+    if not os.path.isdir(real):
+        raise ToolError("Path must be a directory")
+
+    entries: list[str] = []
+    truncated = False
+
+    def _walk(cur: str, rel_prefix: str, depth: int) -> None:
+        nonlocal truncated
+        if depth > max_depth or truncated:
+            return
+        try:
+            items = sorted(os.scandir(cur), key=lambda e: (not e.is_dir(follow_symlinks=False), e.name.lower()))
+        except OSError:
+            return
+        for item in items:
+            if len(entries) >= max_entries:
+                truncated = True
+                return
+            if item.is_dir(follow_symlinks=False) and item.name in _SUMMARY_SKIP_DIRS:
+                continue
+            try:
+                ctx.guard.resolve_read(item.path)
+            except Exception:
+                continue
+            rel = f"{rel_prefix}/{item.name}" if rel_prefix else item.name
+            is_dir = item.is_dir(follow_symlinks=False)
+            entries.append(f"{rel}/" if is_dir else rel)
+            if is_dir and depth < max_depth:
+                _walk(item.path, rel, depth + 1)
+
+    _walk(real, "", 1)
+
+    git_status = None
+    if os.path.isdir(os.path.join(real, ".git")):
+        try:
+            proc = subprocess.run(
+                ["git", "-C", real, "status", "-sb"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            if proc.returncode == 0:
+                git_status = (proc.stdout or "").strip()
+        except (OSError, subprocess.SubprocessError):
+            git_status = None
+
+    summary = {
+        "root": real,
+        "max_depth": max_depth,
+        "truncated": truncated,
+        "entries": entries,
+        "git_status": git_status,
+    }
+    return [text(json.dumps(summary, ensure_ascii=False, indent=2))]
+
+
 def handlers() -> dict[str, Handler]:
     """The file tool handlers, keyed by tool name."""
     return {
@@ -84,4 +182,6 @@ def handlers() -> dict[str, Handler]:
         "write_file": _write_file,
         "edit_file": _edit_file,
         "list_dir": _list_dir,
+        "read_files": _read_files,
+        "project_summary": _project_summary,
     }

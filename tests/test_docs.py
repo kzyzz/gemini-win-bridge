@@ -40,6 +40,8 @@ TOOLS = (
     "poll_execution",
     "cancel_execution",
     "server_info",
+    "read_files",
+    "project_summary",
 )
 
 #: The 11 subcommand names: ten parser entries + config's three actions
@@ -53,6 +55,7 @@ SUBCOMMANDS = (
     "url",
     "stop",
     "config",
+    "workspace",
     "serve",
     "stdio",
     "config show",
