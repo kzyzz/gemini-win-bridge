@@ -45,6 +45,7 @@ JSON_KEYS = frozenset(
         "permissionMode",
         "sessionClaims",
         "claimLeaseS",
+        "logicalSession",
         "emergencyReadonly",
         "auditRetentionDays",
     }
@@ -99,6 +100,7 @@ class Config:
     permission_mode: str = "default"
     session_claims: str = "workspace"
     claim_lease_s: int = CLAIM_LEASE_S
+    logical_session: bool = True
     emergency_readonly: bool = False
     audit_retention_days: int = AUDIT_RETENTION_DAYS
 
@@ -131,6 +133,7 @@ class Config:
             "permissionMode": self.permission_mode,
             "sessionClaims": self.session_claims,
             "claimLeaseS": self.claim_lease_s,
+            "logicalSession": self.logical_session,
             "emergencyReadonly": self.emergency_readonly,
             "auditRetentionDays": self.audit_retention_days,
         }
@@ -249,6 +252,10 @@ def parse_config(data: dict) -> Config:
     if isinstance(claim_lease_s, bool) or not isinstance(claim_lease_s, int) or claim_lease_s < 1:
         raise ConfigError("claimLeaseS must be a positive integer")
 
+    logical_session = data.get("logicalSession", True)
+    if not isinstance(logical_session, bool):
+        raise ConfigError("logicalSession must be a boolean")
+
     emergency_readonly = data.get("emergencyReadonly", False)
     if not isinstance(emergency_readonly, bool):
         raise ConfigError("emergencyReadonly must be a boolean")
@@ -273,6 +280,7 @@ def parse_config(data: dict) -> Config:
         permission_mode=permission_mode,
         session_claims=session_claims,
         claim_lease_s=claim_lease_s,
+        logical_session=logical_session,
         emergency_readonly=emergency_readonly,
         audit_retention_days=audit_retention_days,
     )

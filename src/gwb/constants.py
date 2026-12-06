@@ -80,6 +80,7 @@ BRACE_MAX = 64
 # --- Workspace memory & instructions ---------------------------------------
 MEMORY_MAX_BYTES = 32 * 1024
 INSTRUCTIONS_VERSION = "gwb-instructions v2"
+IDLE_STALE_WARN_S = 1800
 
 # --- Traversal and shells --------------------------------------------------
 SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", "dist"})

@@ -46,6 +46,7 @@ def run_doctor(cfg: Config | None) -> list[Check]:
         _check_config_dir(),
         _check_dpapi(),
         _check_toast_appid(),
+        _check_audit_activity(),
     ]
 
 
@@ -204,4 +205,21 @@ def _check_toast_appid() -> Check:
         "toast_appid",
         True,
         "fallback to PowerShell AppId (run 'gwb init' or 'gwb serve' to register gwb.bridge)",
+    )
+
+
+def _check_audit_activity() -> Check:
+    """Summarize 24h initialize/call intervals from disk audit (C-06)."""
+    from gwb.constants import AUDIT_MAX
+    from gwb.runtime.audit import AuditLog
+
+    audit = AuditLog(AUDIT_MAX, audit_dir=config_dir() / "audit")
+    stats = audit.doctor_summary(hours=24)
+    return Check(
+        "audit_24h",
+        True,
+        (
+            f"init={stats['initialize_count']} calls={stats['tool_call_count']} "
+            f"gaps>30m={stats['idle_gaps_over_30m']} orphan_init={stats['orphan_init_count']}"
+        ),
     )

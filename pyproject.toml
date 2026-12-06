@@ -1,6 +1,6 @@
 [project]
 name = "gemini-win-bridge"
-version = "0.4.0"
+version = "0.4.1"
 description = "Windows-native MCP bridge server for Gemini"
 readme = "README.md"
 license = { file = "LICENSE" }

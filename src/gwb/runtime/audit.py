@@ -16,6 +16,7 @@ from gwb.constants import (
     AUDIT_FILE_MAX_BYTES,
     AUDIT_OUT_CHARS,
     AUDIT_RETENTION_DAYS,
+    IDLE_STALE_WARN_S,
 )
 
 _AUDIT_FILE_RE = re.compile(r"^audit-(\d{8})(?:-(\d+))?\.jsonl$")
@@ -153,6 +154,76 @@ class AuditLog:
         if limit > 0 and len(matched) > limit:
             return matched[-limit:]
         return matched
+
+    def connection_freshness(self, now: float | None = None) -> dict[str, Any]:
+        """Return latest ``initialize`` and ``tool_call`` timestamps plus stale flag."""
+        ref = time.time() if now is None else now
+        last_init: float | None = None
+        last_call: float | None = None
+        with self._lock:
+            entries = list(self._entries)
+        if not entries and self._audit_dir is not None:
+            entries = self.query_disk(limit=200)
+        for item in entries:
+            ts = item.get("ts")
+            if not isinstance(ts, (int, float)):
+                continue
+            ev = item.get("event") or ("initialize" if item.get("tool") == "initialize" else "tool_call")
+            if ev == "initialize":
+                if last_init is None or ts > last_init:
+                    last_init = float(ts)
+            elif ev in ("tool_call", "claim_conflict"):
+                if last_call is None or ts > last_call:
+                    last_call = float(ts)
+        latest = max(
+            (t for t in (last_init, last_call) if t is not None),
+            default=None,
+        )
+        stale = latest is not None and (ref - latest) > IDLE_STALE_WARN_S
+        return {
+            "last_initialize_ts": last_init,
+            "last_call_ts": last_call,
+            "idle_seconds": (ref - latest) if latest is not None else None,
+            "stale": stale,
+        }
+
+    def doctor_summary(
+        self, hours: int = 24, *, now: float | None = None
+    ) -> dict[str, Any]:
+        """Summarize recent 24h initialize/tool intervals from disk audit."""
+        ref = time.time() if now is None else now
+        cutoff = ref - hours * 3600
+        entries = self.query_disk(start_ts=cutoff, end_ts=ref, limit=0)
+        init_count = 0
+        call_count = 0
+        orphan_inits = 0
+        gaps_over_30m = 0
+        prev_ts: float | None = None
+        pending_init = False
+        for item in entries:
+            ts = item.get("ts")
+            if not isinstance(ts, (int, float)):
+                continue
+            if prev_ts is not None and (ts - prev_ts) > IDLE_STALE_WARN_S:
+                gaps_over_30m += 1
+            prev_ts = float(ts)
+            ev = item.get("event") or ("initialize" if item.get("tool") == "initialize" else "tool_call")
+            if ev == "initialize":
+                init_count += 1
+                if pending_init:
+                    orphan_inits += 1
+                pending_init = True
+            elif ev in ("tool_call", "claim_conflict"):
+                call_count += 1
+                pending_init = False
+        if pending_init:
+            orphan_inits += 1
+        return {
+            "initialize_count": init_count,
+            "tool_call_count": call_count,
+            "orphan_init_count": orphan_inits,
+            "idle_gaps_over_30m": gaps_over_30m,
+        }
 
     def _target_file(self, dt: datetime) -> Path:
         assert self._audit_dir is not None

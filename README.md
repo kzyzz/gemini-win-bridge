@@ -142,6 +142,7 @@ gwb config set shell=powershell
 | `sessionClaims` | `workspace` | write-claim mode: `workspace` (same-workspace continuable, cross-workspace isolated; leased), `strict` (per-transport-session), or `off` |
 | `claimLeaseS` | `86400` | idle lease seconds before a workspace write claim expires (default 24h) |
 | `auditRetentionDays` | `14` | days to keep rotated JSONL audit files under `<config>/audit/` (10 MiB max per file before rotation) |
+| `logicalSession` | `true` | derive a stable logical session key (`sha256[:16]` of workspace root) across transport session rotations and restore persisted workspace confinement |
 | `emergencyReadonly` | `false` | global emergency read-only stop (`true` blocks all writes and commands) |
 | `language` | auto | UI language: `en` / `zh` |
 | `holdMs` | `45000` | how long `manage_task` waits for a running task (500–55000) |
@@ -227,6 +228,14 @@ sessions, the model reads the workspace memory and continues from the last
 recorded state. *(Note: this fixes server-side claim/state loss across
 session rotations; server changes cannot prevent Gemini Web from failing to
 invoke the connector on a given turn.)*
+
+### Reconnect Runbook
+
+When a turn stops invoking tools or `/web` flags the connection as stale (>30 min idle):
+1. Restart `gwb serve` so the tunnel and server start cleanly.
+2. Reconnect the Gemini Win Bridge connector in Gemini Web (do not reuse an expired connection).
+3. Run a small `read_file` probe on a small project file before continuing design or edits.
+4. If the probe still fails without reaching the server, record the exact minute, a screenshot of the model reply, and the `/web/audit` entries around that timestamp.
 
 **Persistence-path isolation.** File writes to `.git/hooks` and `.git/config`
 are blocked even inside a workspace root (reads remain allowed). Commands

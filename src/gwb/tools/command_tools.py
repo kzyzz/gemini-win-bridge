@@ -178,6 +178,11 @@ def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | 
     if not ctx.dangerous_ok:
         return t("tool.no_approval", ctx.lang)
     ws = ctx.guard.workspace_for(_cwd(ctx))
+    logical_key = (
+        ctx.sessions.logical_key_for(ws)
+        if ws and getattr(ctx.config, "logical_session", True)
+        else None
+    )
     allow_ws = getattr(ctx.config, "session_claims", "workspace") == "workspace"
     if confirm:
         if (
@@ -193,7 +198,13 @@ def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | 
         return None
     reason = verdict.reason if not verdict.allowed else "review mode requires approval"
     category = verdict.category if not verdict.allowed else "review"
-    approval = ctx.approvals.create(sid, command, f"{category}: {reason}", workspace=ws)
+    approval = ctx.approvals.create(
+        sid,
+        command,
+        f"{category}: {reason}",
+        workspace=ws,
+        logical_session=logical_key,
+    )
     notify_approval(approval.id, command, ctx.web_base, audit=ctx.audit)
     return t(
         "tool.dangerous",

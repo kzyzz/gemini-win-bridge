@@ -8,11 +8,14 @@ every signature.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import time
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
-from typing import Callable
+from pathlib import Path
+from typing import Any, Callable
 
 from gwb.commands.tasks import TaskRegistry
 from gwb.constants import CLAIM_LEASE_S
@@ -77,13 +80,100 @@ class Session:
 class SessionStore:
     """All live sessions, with idle-timeout cleanup."""
 
-    def __init__(self, idle_s: int, *, claim_lease_s: int = CLAIM_LEASE_S) -> None:
+    def __init__(
+        self,
+        idle_s: int,
+        *,
+        claim_lease_s: int = CLAIM_LEASE_S,
+        fences_path: Path | None = None,
+    ) -> None:
         self.idle_s = idle_s
         self._sessions: dict[str, Session] = {}
         self.workspace_claims = WorkspaceClaimStore(lease_s=claim_lease_s)
         self.workspace_tasks: dict[str, TaskRegistry] = {}
         self.workspace_fences: dict[str, str] = {}
         self.last_active_workspace: str | None = None
+        self._fences_path = fences_path
+        self._load_fences()
+
+    def _load_fences(self) -> None:
+        if self._fences_path is None or not self._fences_path.is_file():
+            return
+        try:
+            raw = json.loads(self._fences_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return
+        if not isinstance(raw, dict):
+            return
+        for ws, mode in raw.items():
+            if isinstance(ws, str) and mode in CONFINEMENT_MODES:
+                self.workspace_fences[resolve_real(ws)] = mode
+
+    def _save_fences(self) -> None:
+        if self._fences_path is None:
+            return
+        try:
+            self._fences_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._fences_path.with_suffix(".json.tmp")
+            tmp.write_text(
+                json.dumps(self.workspace_fences, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            os.replace(tmp, self._fences_path)
+        except OSError:
+            pass
+
+    def set_workspace_fence(self, workspace: str, mode: str) -> None:
+        """Persist confinement *mode* for normalized *workspace*."""
+        if mode not in CONFINEMENT_MODES:
+            raise ValueError(f"invalid confinement mode: {mode!r}")
+        self.workspace_fences[resolve_real(workspace)] = mode
+        self._save_fences()
+
+    def get_workspace_fence(self, workspace: str) -> str | None:
+        """Return persisted confinement mode for *workspace*, or None."""
+        return self.workspace_fences.get(resolve_real(workspace))
+
+    @staticmethod
+    def logical_key_for(workspace: str) -> str:
+        """Stable logical session key (sha256[:16]) for *workspace*."""
+        return hashlib.sha256(resolve_real(workspace).encode("utf-8")).hexdigest()[:16]
+
+    def migrate_legacy_sessions(self, guard: Any, audit: Any = None) -> int:
+        """Migrate legacy per-session state to workspace keys; discard orphans."""
+        discarded = 0
+        for sid, sess in list(self._sessions.items()):
+            has_state = (
+                bool(sess.claims.paths)
+                or bool(sess.tasks.all())
+                or sess.confinement != "open"
+            )
+            if not has_state:
+                continue
+            ws = guard.workspace_for(sess.bound_root) if sess.bound_root else None
+            if ws is None:
+                sess.claims.paths.clear()
+                sess.tasks._tasks.clear()
+                sess.confinement = "open"
+                discarded += 1
+                if audit is not None:
+                    audit.add(
+                        sid,
+                        "session_migrate",
+                        {"reason": "no_workspace"},
+                        True,
+                        "discarded orphan state",
+                        event="session_migrate_orphan",
+                    )
+                continue
+            for p in sess.claims.paths:
+                self.workspace_claims.claim(ws, p, sid)
+            ws_reg = self.tasks_for_workspace(ws)
+            for task in sess.tasks.all():
+                ws_reg._tasks[task.id] = task
+            if sess.confinement != "open" and ws not in self.workspace_fences:
+                self.set_workspace_fence(ws, sess.confinement)
+        return discarded
 
     def tasks_for_workspace(self, workspace: str) -> TaskRegistry:
         """Return the TaskRegistry bound to normalized *workspace*."""

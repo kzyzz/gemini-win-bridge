@@ -153,6 +153,12 @@ class Dispatcher:
         token = bind_session(session_id) if session_id else None
         ro_token = bind_readonly(True) if self._readonly else None
         try:
+            ws_hint = self._workspace_for_args(call_args)
+            logical_key = (
+                self._ctx.sessions.logical_key_for(ws_hint)
+                if ws_hint and getattr(self._ctx.config, "logical_session", True)
+                else None
+            )
             if is_new_session:
                 self._ctx.sessions.get(effective_sid)
                 self._ctx.audit.add(
@@ -162,8 +168,16 @@ class Dispatcher:
                     True,
                     "created",
                     event="session_new",
-                    workspace=self._workspace_for_args(call_args),
+                    workspace=ws_hint,
+                    logical_session=logical_key,
                 )
+            if ws_hint and getattr(self._ctx.config, "logical_session", True):
+                persisted_fence = self._ctx.sessions.get_workspace_fence(ws_hint)
+                if persisted_fence is not None:
+                    sess = self._ctx.session()
+                    sess.confinement = persisted_fence
+                    if sess.bound_root is None:
+                        sess.bound_root = ws_hint
             handler = self._handlers.get(name)
             if handler is None:
                 blocks = [text(t("tool.unknown", self._ctx.lang))]
@@ -238,6 +252,12 @@ class Dispatcher:
         reason: str | None = None,
     ) -> None:
         """Append the audit entry for this call under the live session."""
+        ws = self._workspace_for_args(args)
+        logical_key = (
+            self._ctx.sessions.logical_key_for(ws)
+            if ws and getattr(self._ctx.config, "logical_session", True)
+            else None
+        )
         self._ctx.audit.add(
             current_session_id(),
             name,
@@ -246,7 +266,8 @@ class Dispatcher:
             summarize(blocks),
             event=event,
             reason=reason,
-            workspace=self._workspace_for_args(args),
+            workspace=ws,
+            logical_session=logical_key,
         )
 
 

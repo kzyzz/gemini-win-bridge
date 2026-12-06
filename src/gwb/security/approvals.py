@@ -14,6 +14,7 @@ class Approval:
     created: float
     approved: bool = False
     workspace: str | None = None
+    logical_session: str | None = None
 
 
 class Approvals:
@@ -34,6 +35,7 @@ class Approvals:
         now: float | None = None,
         *,
         workspace: str | None = None,
+        logical_session: str | None = None,
     ) -> Approval:
         now = time.time() if now is None else now
         self._purge(now)
@@ -46,21 +48,27 @@ class Approvals:
             reason,
             now,
             workspace=workspace,
+            logical_session=logical_session,
         )
         self._items[approval.id] = approval
         return approval
 
-    def pending(self, now: float | None = None) -> list[Approval]:
-        """The approvals still awaiting the owner's decision.
-
-        Approved ones stay in the store until their session consumes
-        them (or the TTL purges them), but they are no longer *pending*
-        — the owner has decided, only the model's ``Confirm=true``
-        retry remains — so the web console must not keep showing them.
-        """
+    def pending(
+        self,
+        now: float | None = None,
+        *,
+        workspace: str | None = None,
+        logical_session: str | None = None,
+    ) -> list[Approval]:
+        """The approvals still awaiting the owner's decision."""
         now = time.time() if now is None else now
         self._purge(now)
-        return [a for a in self._items.values() if not a.approved]
+        out = [a for a in self._items.values() if not a.approved]
+        if workspace is not None:
+            out = [a for a in out if a.workspace == workspace]
+        if logical_session is not None:
+            out = [a for a in out if a.logical_session == logical_session]
+        return out
 
     def approve(self, approval_id: str) -> Approval | None:
         self._purge(time.time())

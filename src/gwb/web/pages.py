@@ -34,7 +34,7 @@ from gwb.auth.owner import verify_token
 from gwb.commands.tasks import Task
 from gwb.commands.terminate import has_console, terminate_tree
 from gwb.config import PERMISSION_MODES, Config, config_dir, save_config
-from gwb.constants import APPROVAL_TTL_S
+from gwb.constants import APPROVAL_TTL_S, INSTRUCTIONS_VERSION
 from gwb.context import AppContext
 from gwb.files.access import validate_workspace_root
 from gwb.files.history import SnapshotEntry, list_snapshots, restore_snapshot
@@ -191,6 +191,8 @@ def render_home(
     sessions: list[Session] | None = None,
     audit_persist_error: str | None = None,
     workspace_claims: list | None = None,
+    freshness: dict[str, Any] | None = None,
+    instructions_version: str = INSTRUCTIONS_VERSION,
 ) -> str:
     """The console home: pending approvals, running tasks, recent activity.
 
@@ -232,6 +234,36 @@ def render_home(
                 "Emergency Read-Only Stop",
             )
         )
+    # --- connection freshness (C-06) -----------------------------------------
+    fresh = freshness or {}
+    last_init_ts = fresh.get("last_initialize_ts")
+    last_call_ts = fresh.get("last_call_ts")
+    init_str = (
+        time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(last_init_ts))
+        if last_init_ts
+        else "(none)"
+    )
+    call_str = (
+        time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(last_call_ts))
+        if last_call_ts
+        else "(none)"
+    )
+    sess_count = len(sessions or ())
+    stale_html = ""
+    if fresh.get("stale"):
+        stale_html = (
+            ' <span class="msg" data-i18n="web.stale_connection">'
+            "连接可能已过期，续聊前请先做一次小探测 "
+            "(Connection may be stale after >30 min idle; run a small read_file probe first)</span>"
+        )
+    parts.append(
+        "<h2>Connection Status</h2>"
+        f"<p><strong>Last initialize:</strong> {escape(init_str)} | "
+        f"<strong>Last tool call:</strong> {escape(call_str)} | "
+        f"<strong>Transport sessions:</strong> {sess_count} | "
+        f"<strong>Instructions:</strong> <code>{escape(instructions_version)}</code>"
+        f'{stale_html} | <a href="/web/recovery">断连恢复操作单 / Recovery Runbook</a></p>'
+    )
     if toast_error:
         parts.append(
             f'<p class="msg">Toast notification error: {escape(toast_error)}</p>'
@@ -640,6 +672,23 @@ def render_audit_page(
     return layout("Disk Audit Log", "\n".join(parts), lang)
 
 
+def render_recovery_page(lang: str) -> str:
+    """Disconnect & stale-connection recovery runbook (C-06)."""
+    parts = [
+        _title_h1(lang),
+        '<p><a href="/web">Back to /web</a></p>',
+        "<h2>断连恢复操作单 / Reconnect Runbook</h2>",
+        "<ol>"
+        "<li><strong>重启 serve</strong>：停止旧的 <code>gwb serve</code> 后重新启动（确保加载最新配置与隧道）。</li>"
+        "<li><strong>重连连接器</strong>：在 Gemini Web 中重新连接一次 Gemini Win Bridge 连接器，不要沿用重启前的旧连接状态。</li>"
+        "<li><strong>先小探测</strong>：每轮对话开始先让模型用 <code>read_file</code> 读一个项目小文件；探测成功再继续设计或编码。</li>"
+        "<li><strong>探测失败时回传信息</strong>：记录发生时间（精确到分钟）、模型回复截图、以及 <a href='/web/audit'>/web/audit</a> 对应时段的审计记录。</li>"
+        "</ol>"
+        "<p class='muted'>注意：服务端已按工作区键控认领与记忆；若 Gemini Web 本身未发出工具请求（第一层现象），请按以上步骤重连后让模型先调 <code>memory_read</code> 续作。</p>",
+    ]
+    return layout("Reconnect Runbook", "\n".join(parts), lang)
+
+
 def no_password_page(lang: str) -> str:
     """The page every /web URL shows while no owner password exists."""
     body = "\n".join(
@@ -806,6 +855,8 @@ def web_routes(
                 sessions=ctx.sessions.all(),
                 audit_persist_error=ctx.audit.persist_error,
                 workspace_claims=ctx.sessions.workspace_claims.list_active(now),
+                freshness=ctx.audit.connection_freshness(now=now),
+                instructions_version=INSTRUCTIONS_VERSION,
             ),
             headers=_headers(),
         )
@@ -1104,6 +1155,10 @@ def web_routes(
                 session.bound_root = ctx.guard.resolve_read(bound_raw)
             except PathError as exc:
                 return PlainTextResponse(str(exc), status_code=400, headers=_headers())
+        if session.bound_root:
+            ws = ctx.guard.workspace_for(session.bound_root)
+            if ws is not None:
+                ctx.sessions.set_workspace_fence(ws, mode)
         ctx.audit.add(
             "owner",
             "session_confinement",
@@ -1181,9 +1236,16 @@ def web_routes(
         )
         return _redirect("/web")
 
+    async def recovery_view(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        return HTMLResponse(render_recovery_page(lang), headers=_headers())
+
     return [
         Route("/web", home, methods=["GET"]),
         Route("/web/audit", audit_view, methods=["GET"]),
+        Route("/web/recovery", recovery_view, methods=["GET"]),
         Route("/web/claims/release", claim_release, methods=["POST"]),
         Route("/web/login", login_get, methods=["GET"]),
         Route("/web/login", login_post, methods=["POST"]),

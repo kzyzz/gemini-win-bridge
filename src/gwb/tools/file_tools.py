@@ -116,6 +116,11 @@ def _authorize_file_write(
         raise ToolError(t("tool.no_approval", ctx.lang))
     approval_key = f"{op} {real} [{digest}]"
     ws = ctx.guard.workspace_for(real)
+    logical_key = (
+        ctx.sessions.logical_key_for(ws)
+        if ws and getattr(ctx.config, "logical_session", True)
+        else None
+    )
     allow_ws = getattr(ctx.config, "session_claims", "workspace") == "workspace"
     if confirm:
         if (
@@ -130,7 +135,13 @@ def _authorize_file_write(
             )
         return
     reason = f"review mode requires approval for {op} on {real}"
-    approval = ctx.approvals.create(sid, approval_key, f"review: {reason}", workspace=ws)
+    approval = ctx.approvals.create(
+        sid,
+        approval_key,
+        f"review: {reason}",
+        workspace=ws,
+        logical_session=logical_key,
+    )
     notify_approval(approval.id, f"{op} {real}", ctx.web_base, audit=ctx.audit)
     raise ToolError(
         t(
