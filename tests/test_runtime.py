@@ -91,7 +91,7 @@ def test_audit_log_entry_shape_and_truncation():
     log.add("s1", "write_file", args, False, "y" * 3000)
 
     entry = log.recent()[-1]
-    assert set(entry) == {"ts", "session", "tool", "args", "ok", "result"}
+    assert {"ts", "iso", "event", "session", "logical_session", "tool", "args", "ok", "reason", "workspace", "result"} <= set(entry)
     assert isinstance(entry["ts"], float)
     assert entry["session"] == "s1"
     assert entry["tool"] == "write_file"

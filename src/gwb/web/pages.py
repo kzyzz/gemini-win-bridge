@@ -42,6 +42,7 @@ from gwb.files.paths import PathError, resolve_real
 from gwb.i18n import t
 from gwb.runtime.session import CONFINEMENT_MODES, Session
 from gwb.security.approvals import Approval
+import gwb.tools.dispatcher  # noqa: F401 -- break command_tools <-> dispatcher import order
 from gwb.tools.command_tools import TURBO_TTL_S, _check_turbo_expiry
 from gwb.web.notify import last_toast_error, notify_message
 from gwb.web.cookies import (
@@ -188,6 +189,8 @@ def render_home(
     turbo_expired: bool = False,
     emergency_readonly: bool = False,
     sessions: list[Session] | None = None,
+    audit_persist_error: str | None = None,
+    workspace_claims: list | None = None,
 ) -> str:
     """The console home: pending approvals, running tasks, recent activity.
 
@@ -203,6 +206,12 @@ def render_home(
             t("web.logout", lang),
         )
     )
+    if audit_persist_error:
+        parts.append(
+            '<p class="msg" data-i18n="web.audit_persist_error">'
+            "<strong>Audit Disk Persist Error</strong>: "
+            f"{escape(audit_persist_error)} (degraded to in-memory only)</p>"
+        )
     if emergency_readonly:
         parts.append(
             '<p class="msg" style="color:#f85149"><strong>EMERGENCY READ-ONLY ACTIVE</strong>: '
@@ -283,6 +292,39 @@ def render_home(
         f'<button type="submit">{escape(t("web.workspace_add", lang))}</button>'
         "</form>"
     )
+    parts.append(
+        '<p class="muted">Tip: add specific project folders (and remove broad parent '
+        "directories) to isolate claims, memory, and tasks per project.</p>"
+    )
+
+    # --- workspace claims (C-02) ---------------------------------------------
+    parts.append("<h2>Workspace Claims</h2>")
+    claims_list = list(workspace_claims or ())
+    if claims_list:
+        crows = [
+            "<tr><th>Workspace</th><th>Path</th><th>Claimed</th><th>Last Active</th><th></th></tr>"
+        ]
+        for cl in claims_list:
+            c_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(cl.claimed_at))
+            a_time = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(cl.last_active))
+            crows.append(
+                "<tr>"
+                f"<td><pre>{escape(cl.workspace)}</pre></td>"
+                f"<td><pre>{escape(cl.path)}</pre></td>"
+                f"<td>{escape(c_time)}</td>"
+                f"<td>{escape(a_time)}</td>"
+                "<td>"
+                + _post_form(
+                    "/web/claims/release",
+                    {"workspace": cl.workspace, "path": cl.path, "csrf_token": csrf},
+                    "Release",
+                )
+                + "</td>"
+                "</tr>"
+            )
+        parts.append("<table>" + "".join(crows) + "</table>")
+    else:
+        parts.append('<p class="muted">No active workspace claims.</p>')
 
     # --- sessions & confinement (B-07) ---------------------------------------
     parts.append("<h2>Sessions</h2>")
@@ -399,7 +441,10 @@ def render_home(
         )
 
     # --- recent activity ---------------------------------------------------------
-    parts.append(f"<h2>{escape(t('web.activity', lang))}</h2>")
+    parts.append(
+        f"<h2>{escape(t('web.activity', lang))} "
+        '<small><a href="/web/audit">View Disk Audit / 按日期查看落盘记录</a></small></h2>'
+    )
     if audit:
         rows = [
             "<tr>"
@@ -507,6 +552,92 @@ def render_emergency_confirm(csrf: str, lang: str) -> str:
         )
     )
     return layout("Confirm Emergency Stop", body, lang)
+
+
+def _parse_day_hm(
+    date_str: str, hm: str, *, end_of_minute: bool = False
+) -> float | None:
+    """Parse ``YYYY-MM-DD`` + ``HH:MM`` into local epoch seconds, or None."""
+    try:
+        sec = ":59" if end_of_minute else ":00"
+        st = time.strptime(f"{date_str} {hm}{sec}", "%Y-%m-%d %H:%M:%S")
+        return time.mktime(st)
+    except ValueError:
+        return None
+
+
+def render_audit_page(
+    entries: list[dict[str, Any]],
+    dates: list[str],
+    selected_date: str,
+    from_hm: str,
+    to_hm: str,
+    lang: str,
+    *,
+    persist_error: str | None = None,
+) -> str:
+    """Read-only disk audit viewer filtered by date and optional HH:MM range."""
+    parts = [
+        _title_h1(lang),
+        '<p><a href="/web">Back to /web</a></p>',
+        "<h2>Disk Audit Log</h2>",
+    ]
+    if persist_error:
+        parts.append(
+            '<p class="msg" data-i18n="web.audit_persist_error">'
+            "<strong>Audit Disk Persist Error</strong>: "
+            f"{escape(persist_error)}</p>"
+        )
+    date_opts = "".join(
+        f'<option value="{escape(d)}"'
+        f'{" selected" if d == selected_date else ""}>{escape(d)}</option>'
+        for d in (dates or [selected_date])
+    )
+    parts.append(
+        '<form method="get" action="/web/audit">'
+        f'<label>Date <select name="date">{date_opts}</select></label> '
+        f'<label>From <input type="text" name="from" value="{escape(from_hm)}" '
+        'placeholder="HH:MM" size="6"></label> '
+        f'<label>To <input type="text" name="to" value="{escape(to_hm)}" '
+        'placeholder="HH:MM" size="6"></label> '
+        '<button type="submit">Filter</button>'
+        "</form>"
+    )
+    if entries:
+        rows = [
+            "<tr>"
+            "<th>Time</th>"
+            "<th>Event</th>"
+            "<th>Tool</th>"
+            "<th>Status</th>"
+            "<th>Reason</th>"
+            "<th>Workspace</th>"
+            "<th>Session</th>"
+            "<th>Logical</th>"
+            "<th>Result</th>"
+            "</tr>"
+        ]
+        for item in entries:
+            stamp = item.get("iso") or time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(item.get("ts", 0))
+            )
+            rows.append(
+                "<tr>"
+                f"<td>{escape(stamp)}</td>"
+                f"<td>{escape(item.get('event') or 'tool_call')}</td>"
+                f"<td>{escape(item.get('tool') or '')}</td>"
+                f"<td>{'ok' if item.get('ok') else 'ERR'}</td>"
+                f"<td>{escape(item.get('reason') or '')}</td>"
+                f"<td><pre>{escape(item.get('workspace') or '')}</pre></td>"
+                f"<td>{escape(item.get('session') or '')}</td>"
+                f"<td>{escape(item.get('logical_session') or '')}</td>"
+                f"<td><pre>{escape(item.get('result') or '')}</pre></td>"
+                "</tr>"
+            )
+        parts.append("<table>" + "".join(rows) + "</table>")
+    else:
+        parts.append('<p class="muted">No audit entries for this filter.</p>')
+    return layout("Disk Audit Log", "\n".join(parts), lang)
 
 
 def no_password_page(lang: str) -> str:
@@ -641,11 +772,15 @@ def web_routes(
             else None
         )
         pending = ctx.approvals.pending(now)
-        tasks = [
-            (session.id, task)
-            for session in ctx.sessions.all()
-            for task in session.tasks.running()
-        ]
+        seen_tasks: dict[str, tuple[str, Task]] = {}
+        for session in ctx.sessions.all():
+            for task in session.tasks.running():
+                seen_tasks[task.id] = (session.id, task)
+        for ws, reg in ctx.sessions.workspace_tasks.items():
+            for task in reg.running():
+                if task.id not in seen_tasks:
+                    seen_tasks[task.id] = (ws, task)
+        tasks = list(seen_tasks.values())
         audit = ctx.audit.recent(_AUDIT_RECENT)
         csrf = request.cookies.get(CSRF_COOKIE)
         reissue = not verify_csrf_token(csrf, csrf_secret)
@@ -669,6 +804,8 @@ def web_routes(
                 turbo_expired=ctx.turbo_expired_notice,
                 emergency_readonly=ctx.config.emergency_readonly,
                 sessions=ctx.sessions.all(),
+                audit_persist_error=ctx.audit.persist_error,
+                workspace_claims=ctx.sessions.workspace_claims.list_active(now),
             ),
             headers=_headers(),
         )
@@ -742,8 +879,17 @@ def web_routes(
         bad = check_csrf(request, form, csrf_secret)
         if bad is not None:
             return bad
-        if ctx.approvals.approve(str(form.get("approval_id") or "")) is None:
+        approval_id = str(form.get("approval_id") or "")
+        if ctx.approvals.approve(approval_id) is None:
             return _not_found()
+        ctx.audit.add(
+            "owner",
+            "approval",
+            {"approval_id": approval_id, "decision": "approved"},
+            True,
+            "approved",
+            event="approval",
+        )
         return _redirect("/web")
 
     async def deny(request: Request):
@@ -754,8 +900,17 @@ def web_routes(
         bad = check_csrf(request, form, csrf_secret)
         if bad is not None:
             return bad
-        if not ctx.approvals.deny(str(form.get("approval_id") or "")):
+        approval_id = str(form.get("approval_id") or "")
+        if not ctx.approvals.deny(approval_id):
             return _not_found()
+        ctx.audit.add(
+            "owner",
+            "approval",
+            {"approval_id": approval_id, "decision": "denied"},
+            True,
+            "denied",
+            event="approval",
+        )
         return _redirect("/web")
 
     async def kill(request: Request):
@@ -770,10 +925,16 @@ def web_routes(
         for session in ctx.sessions.all():
             task = session.tasks.get(task_id)
             if task is not None and task.status == "running":
-                # Mark first (same order as manage_task's kill), so the
-                # drain records "killed" whatever the teardown does;
-                # the job object reaches the MSYS grandchildren that
-                # taskkill /T cannot see.
+                task.killed = True
+                await terminate_tree(
+                    task.proc,
+                    can_signal=not task.daemon and has_console(),
+                    job=task.job,
+                )
+                return _redirect("/web")
+        for reg in ctx.sessions.workspace_tasks.values():
+            task = reg.get(task_id)
+            if task is not None and task.status == "running":
                 task.killed = True
                 await terminate_tree(
                     task.proc,
@@ -969,8 +1130,61 @@ def web_routes(
         # Tunnel self-check: no auth, no configuration, nothing but ok.
         return JSONResponse({"ok": True}, headers=_headers())
 
+    async def audit_view(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        dates = ctx.audit.available_dates()
+        date_q = str(request.query_params.get("date") or "").strip()
+        if not date_q:
+            date_q = dates[0] if dates else time.strftime("%Y-%m-%d", time.localtime())
+        from_q = str(request.query_params.get("from") or "").strip()
+        to_q = str(request.query_params.get("to") or "").strip()
+        start_ts = _parse_day_hm(date_q, from_q) if from_q else None
+        end_ts = _parse_day_hm(date_q, to_q, end_of_minute=True) if to_q else None
+        entries = ctx.audit.query_disk(
+            date_str=date_q, start_ts=start_ts, end_ts=end_ts, limit=300
+        )
+        return HTMLResponse(
+            render_audit_page(
+                entries,
+                dates,
+                date_q,
+                from_q,
+                to_q,
+                lang,
+                persist_error=ctx.audit.persist_error,
+            ),
+            headers=_headers(),
+        )
+
+    async def claim_release(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        ws = str(form.get("workspace") or "")
+        path = str(form.get("path") or "")
+        if not ws or not path or not ctx.sessions.workspace_claims.release(ws, path):
+            return _not_found()
+        ctx.audit.add(
+            "owner",
+            "claim_release",
+            {"workspace": ws, "path": path},
+            True,
+            "released",
+            event="claim_release",
+            workspace=ws,
+        )
+        return _redirect("/web")
+
     return [
         Route("/web", home, methods=["GET"]),
+        Route("/web/audit", audit_view, methods=["GET"]),
+        Route("/web/claims/release", claim_release, methods=["POST"]),
         Route("/web/login", login_get, methods=["GET"]),
         Route("/web/login", login_post, methods=["POST"]),
         Route("/web/approve", approve, methods=["POST"]),

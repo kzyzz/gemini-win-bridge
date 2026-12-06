@@ -385,6 +385,7 @@ async def test_unusable_shell_and_missing_workspace_are_errors(ctx, tmp_path, mo
 
 
 async def test_manage_task_rejects_bad_action_and_foreign_tasks(ctx):
+    ctx.config.session_claims = "strict"
     blocks, err = await as_session("S1", ctx, "manage_task", Action="bogus")
     assert err is True
     assert "Action" in blocks[0]["text"]

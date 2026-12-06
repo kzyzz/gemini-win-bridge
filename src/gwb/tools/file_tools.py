@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import subprocess
+from datetime import datetime
 
 from gwb.context import AppContext
 from gwb.files import edit, outline, patch, read, search, write
@@ -31,21 +32,51 @@ _SUMMARY_SKIP_DIRS = frozenset(
 
 
 def claim_or_raise(ctx: AppContext, real: str, sid: str) -> None:
-    """Refuse *real* when another session has claimed it (design §5.7).
+    """Refuse *real* when another session or workspace has claimed it.
 
-    When ``ctx.config.session_claims == "off"``, cross-session claim
-    conflicts are skipped (useful for clients that rotate session IDs
-    per tool call).
+    Modes:
+    - ``off``: skip claim checks.
+    - ``strict``: reject if any other transport ``session_id`` claimed *real*.
+    - ``workspace`` (default): allow writes within the same workspace regardless
+      of ``session_id`` rotation, but reject if another workspace holds an active
+      overlapping claim.
     """
-    if getattr(ctx.config, "session_claims", "strict") == "off":
+    mode = getattr(ctx.config, "session_claims", "workspace")
+    if mode == "off":
         return
-    for other in ctx.sessions.all():
-        if other.id != sid and other.claims.conflict(real):
-            raise ToolError(t("tool.claimed", ctx.lang, path=real, session=other.id))
+    if mode == "strict":
+        for other in ctx.sessions.all():
+            if other.id != sid and other.claims.conflict(real):
+                raise ToolError(t("tool.claimed", ctx.lang, path=real, session=other.id))
+        return
+    ws = ctx.guard.workspace_for(real)
+    if ws is None:
+        return
+    conflict = ctx.sessions.workspace_claims.conflict_for(ws, real)
+    if conflict is not None:
+        claimed_iso = datetime.fromtimestamp(conflict.claimed_at).astimezone().isoformat(
+            timespec="seconds"
+        )
+        raise ToolError(
+            f"Claim conflict: {real} overlaps {conflict.path} claimed by workspace "
+            f"{conflict.workspace} at {claimed_iso}."
+        )
+
+
+def record_write_claim(ctx: AppContext, real: str, sid: str) -> None:
+    """Record a write claim in both the transport session and workspace store."""
+    ctx.session().claims.claim(real)
+    ws = ctx.guard.workspace_for(real)
+    if ws is not None:
+        ctx.sessions.workspace_claims.claim(ws, real, sid)
+        ctx.sessions.record_workspace_activity(ws)
 
 
 def check_confinement(ctx: AppContext, real: str, *, write: bool) -> None:
     """Enforce session directory confinement (``open`` / ``write_fence`` / ``full_jail``)."""
+    ws = ctx.guard.workspace_for(real)
+    if ws is not None:
+        ctx.sessions.record_workspace_activity(ws)
     session = ctx.session()
     if session.bound_root is None:
         session.bind_root(real)
@@ -83,15 +114,22 @@ def _authorize_file_write(
     if not ctx.dangerous_ok:
         raise ToolError(t("tool.no_approval", ctx.lang))
     approval_key = f"{op} {real} [{digest}]"
+    ws = ctx.guard.workspace_for(real)
+    allow_ws = getattr(ctx.config, "session_claims", "workspace") == "workspace"
     if confirm:
-        if ctx.approvals.consume(approval_key, sid) is None:
+        if (
+            ctx.approvals.consume(
+                approval_key, sid, workspace=ws, allow_workspace_match=allow_ws
+            )
+            is None
+        ):
             raise ToolError(
                 "No valid approval for this exact file operation. "
                 "Run it again without Confirm to request a new approval."
             )
         return
     reason = f"review mode requires approval for {op} on {real}"
-    approval = ctx.approvals.create(sid, approval_key, f"review: {reason}")
+    approval = ctx.approvals.create(sid, approval_key, f"review: {reason}", workspace=ws)
     notify_approval(approval.id, f"{op} {real}", ctx.web_base, audit=ctx.audit)
     raise ToolError(
         t(
@@ -130,7 +168,7 @@ async def _write_file(ctx: AppContext, args: dict) -> list[dict]:
         append,
         before_write=lambda p: record_snapshot(p, sid, op),
     )
-    ctx.session().claims.claim(real)
+    record_write_claim(ctx, real, sid)
     return [text(out)]
 
 
@@ -159,7 +197,7 @@ async def _edit_file(ctx: AppContext, args: dict) -> list[dict]:
         replace_all,
         before_write=lambda p: record_snapshot(p, sid, "edit_file"),
     )
-    ctx.session().claims.claim(real)
+    record_write_claim(ctx, real, sid)
     return [text(out)]
 
 
@@ -266,7 +304,7 @@ async def _apply_patch(ctx: AppContext, args: dict) -> list[dict]:
         before_write=lambda p: record_snapshot(p, sid, "apply_patch"),
     )
     for m in modified:
-        ctx.session().claims.claim(m)
+        record_write_claim(ctx, m, sid)
     return [text(f"applied {len(hunks)} patch(es) to {len(modified)} file(s): " + ", ".join(modified))]
 
 

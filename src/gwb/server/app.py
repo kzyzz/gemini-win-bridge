@@ -743,4 +743,25 @@ def build_server(
             session_id_of(rc.request),
         ),
     )
+
+    async def _audit_middleware(req_ctx: Any, call_next: Any) -> Any:
+        result = await call_next(req_ctx)
+        if getattr(req_ctx, "method", None) == "initialize":
+            params = getattr(req_ctx, "params", None)
+            client_info = params.get("clientInfo") if isinstance(params, dict) else None
+            sid = session_id_of(getattr(req_ctx, "request", None)) or "stateless"
+            ctx.audit.add(
+                sid,
+                "initialize",
+                {
+                    "clientInfo": client_info,
+                    "readonly": readonly,
+                },
+                True,
+                "initialized",
+                event="initialize",
+            )
+        return result
+
+    server.middleware.append(_audit_middleware)
     return server, dispatcher

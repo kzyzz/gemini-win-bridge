@@ -119,6 +119,18 @@ class PathGuard:
         """True if resolved path *real* lies inside a sensitive location."""
         return any(is_within(real, s) for s in self._sensitive)
 
+    def workspace_for(self, raw: str) -> str | None:
+        """Return the deepest configured root containing *raw*, or None."""
+        if not raw or not is_absolute(raw):
+            return None
+        real = resolve_real(raw)
+        if self.is_hidden(real):
+            return None
+        matches = [r for r in self.roots if is_within(real, r)]
+        if not matches:
+            return None
+        return max(matches, key=len)
+
     def _resolve(self, raw: str) -> str:
         if not is_absolute(raw):
             raise PathError(t("tool.path_relative", self.lang))

@@ -17,6 +17,8 @@ from functools import lru_cache
 from pathlib import Path
 
 from gwb.constants import (
+    AUDIT_RETENTION_DAYS,
+    CLAIM_LEASE_S,
     DEFAULT_PORT,
     HOLD_MS_DEFAULT,
     HOLD_MS_MAX,
@@ -27,7 +29,7 @@ from gwb.files import paths
 
 CONNECT_MODES = frozenset({"local", "tailscale", "cloudflare", "public"})
 PERMISSION_MODES = ("review", "default", "auto", "turbo")
-SESSION_CLAIM_MODES = ("strict", "off")
+SESSION_CLAIM_MODES = ("strict", "workspace", "off")
 
 # JSON key names accepted in config.json (and by set_config_value).
 JSON_KEYS = frozenset(
@@ -42,7 +44,9 @@ JSON_KEYS = frozenset(
         "shell",
         "permissionMode",
         "sessionClaims",
+        "claimLeaseS",
         "emergencyReadonly",
+        "auditRetentionDays",
     }
 )
 
@@ -93,8 +97,10 @@ class Config:
     language: str = field(default_factory=_detect_language)
     shell: str = "git-bash"
     permission_mode: str = "default"
-    session_claims: str = "strict"
+    session_claims: str = "workspace"
+    claim_lease_s: int = CLAIM_LEASE_S
     emergency_readonly: bool = False
+    audit_retention_days: int = AUDIT_RETENTION_DAYS
 
     def bind_host(self) -> str:
         """Host the server should bind to.
@@ -124,7 +130,9 @@ class Config:
             "shell": self.shell,
             "permissionMode": self.permission_mode,
             "sessionClaims": self.session_claims,
+            "claimLeaseS": self.claim_lease_s,
             "emergencyReadonly": self.emergency_readonly,
+            "auditRetentionDays": self.audit_retention_days,
         }
 
 
@@ -231,15 +239,27 @@ def parse_config(data: dict) -> Config:
             f"permissionMode must be one of {list(PERMISSION_MODES)}, got {permission_mode!r}"
         )
 
-    session_claims = data.get("sessionClaims", "strict")
+    session_claims = data.get("sessionClaims", "workspace")
     if session_claims not in SESSION_CLAIM_MODES:
         raise ConfigError(
             f"sessionClaims must be one of {list(SESSION_CLAIM_MODES)}, got {session_claims!r}"
         )
 
+    claim_lease_s = data.get("claimLeaseS", CLAIM_LEASE_S)
+    if isinstance(claim_lease_s, bool) or not isinstance(claim_lease_s, int) or claim_lease_s < 1:
+        raise ConfigError("claimLeaseS must be a positive integer")
+
     emergency_readonly = data.get("emergencyReadonly", False)
     if not isinstance(emergency_readonly, bool):
         raise ConfigError("emergencyReadonly must be a boolean")
+
+    audit_retention_days = data.get("auditRetentionDays", AUDIT_RETENTION_DAYS)
+    if (
+        isinstance(audit_retention_days, bool)
+        or not isinstance(audit_retention_days, int)
+        or audit_retention_days < 1
+    ):
+        raise ConfigError("auditRetentionDays must be a positive integer")
 
     return Config(
         connect=connect,
@@ -252,7 +272,9 @@ def parse_config(data: dict) -> Config:
         shell=shell,
         permission_mode=permission_mode,
         session_claims=session_claims,
+        claim_lease_s=claim_lease_s,
         emergency_readonly=emergency_readonly,
+        audit_retention_days=audit_retention_days,
     )
 
 

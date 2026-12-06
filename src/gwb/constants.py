@@ -55,6 +55,8 @@ AUDIT_ARG_CHARS = 500
 AUDIT_OUT_CHARS = 1500
 # Dispatcher audit summaries: characters kept per text content block.
 AUDIT_SUMMARY_CHARS = 200
+AUDIT_RETENTION_DAYS = 14
+AUDIT_FILE_MAX_BYTES = 10 * MIB
 
 # --- Code-mode (funnel) ----------------------------------------------------
 CODEMODE_MAX_CALLS = 64
@@ -69,6 +71,7 @@ CODEMODE_OUTPUT_BYTES = 10 * MIB
 APPROVAL_TTL_S = 300
 APPROVAL_MAX = 64
 SESSION_IDLE_S = 7200
+CLAIM_LEASE_S = 24 * 3600
 
 # --- Argument parsing ------------------------------------------------------
 PARSE_MAX_DEPTH = 4

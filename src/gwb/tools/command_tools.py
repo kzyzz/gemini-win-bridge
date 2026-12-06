@@ -177,8 +177,15 @@ def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | 
             return None
     if not ctx.dangerous_ok:
         return t("tool.no_approval", ctx.lang)
+    ws = ctx.guard.workspace_for(_cwd(ctx))
+    allow_ws = getattr(ctx.config, "session_claims", "workspace") == "workspace"
     if confirm:
-        if ctx.approvals.consume(command, sid) is None:
+        if (
+            ctx.approvals.consume(
+                command, sid, workspace=ws, allow_workspace_match=allow_ws
+            )
+            is None
+        ):
             return (
                 "No valid approval for this exact command. "
                 "Run it again without Confirm to request a new approval."
@@ -186,7 +193,7 @@ def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | 
         return None
     reason = verdict.reason if not verdict.allowed else "review mode requires approval"
     category = verdict.category if not verdict.allowed else "review"
-    approval = ctx.approvals.create(sid, command, f"{category}: {reason}")
+    approval = ctx.approvals.create(sid, command, f"{category}: {reason}", workspace=ws)
     notify_approval(approval.id, command, ctx.web_base, audit=ctx.audit)
     return t(
         "tool.dangerous",
@@ -211,6 +218,9 @@ def _cwd(ctx: AppContext) -> str:
         and os.path.isdir(session.bound_root)
     ):
         return session.bound_root
+    last_ws = ctx.sessions.last_active_workspace
+    if last_ws and os.path.isdir(last_ws):
+        return last_ws
     for root in ctx.config.workspace:
         if os.path.isdir(root):
             return root
@@ -241,28 +251,37 @@ def _required(args: dict, key: str) -> str:
 
 
 def _task_of(ctx: AppContext, sid: str, task_id: str) -> Task:
-    """The task *task_id* of session *sid*.
-
-    The lookup goes through the caller's own registry, so a task of
-    another session is indistinguishable from one that never existed.
-    """
+    """The task *task_id* of session *sid*, or its workspace in workspace mode."""
     task = ctx.session().tasks.get(task_id)
-    if task is None or task.session_id != sid:
-        raise ToolError("unknown taskId")
-    return task
+    if task is not None and task.session_id == sid:
+        return task
+    if getattr(ctx.config, "session_claims", "workspace") != "strict":
+        for reg in ctx.sessions.workspace_tasks.values():
+            candidate = reg.get(task_id)
+            if candidate is not None:
+                return candidate
+    raise ToolError("unknown taskId")
 
 
 def _list_json(ctx: AppContext) -> str:
-    """The session's whole task table: running first, newest start first."""
-    tasks = ctx.session().tasks.all()
+    """The session's (or workspace's) whole task table: running first, newest start first."""
+    seen: dict[str, tuple[Task, str | None]] = {}
+    if getattr(ctx.config, "session_claims", "workspace") != "strict":
+        for ws, reg in ctx.sessions.workspace_tasks.items():
+            for task in reg.all():
+                seen[task.id] = (task, ws)
+    for task in ctx.session().tasks.all():
+        if task.id not in seen:
+            seen[task.id] = (task, None)
+    items = list(seen.values())
     running = sorted(
-        (task for task in tasks if task.status == "running"),
-        key=lambda task: task.started,
+        ((task, ws) for task, ws in items if task.status == "running"),
+        key=lambda pair: pair[0].started,
         reverse=True,
     )
     finished = sorted(
-        (task for task in tasks if task.status != "running"),
-        key=lambda task: task.started,
+        ((task, ws) for task, ws in items if task.status != "running"),
+        key=lambda pair: pair[0].started,
         reverse=True,
     )
     return json.dumps(
@@ -273,8 +292,9 @@ def _list_json(ctx: AppContext) -> str:
                 "daemon": task.daemon,
                 "summary": task.summary,
                 "command": task.command[:TASK_FIELD_CHARS],
+                **({"workspace": ws} if ws else {}),
             }
-            for task in running + finished
+            for task, ws in running + finished
         ],
         ensure_ascii=False,
     )
@@ -296,9 +316,15 @@ async def _run_command(ctx: AppContext, args: dict) -> list[dict]:
     if runner.resolve_shell(shell) is None:
         raise ToolError(f"shell {shell} is not installed")
     wait_ms = max(WAIT_MS_MIN, min(WAIT_MS_MAX, wait_ms))
+    cwd = _cwd(ctx)
     task = await runner.start(
-        ctx.session().tasks, sid, command, shell, is_daemon, _cwd(ctx), summary
+        ctx.session().tasks, sid, command, shell, is_daemon, cwd, summary
     )
+    ws = ctx.guard.workspace_for(cwd)
+    if ws is not None:
+        ws_reg = ctx.sessions.tasks_for_workspace(ws)
+        ws_reg._tasks[task.id] = task
+        ctx.sessions.record_workspace_activity(ws)
     if is_daemon:
         # Daemons are never waited for; they outlive this call by design.
         return [text(_task_json(task))]

@@ -139,7 +139,9 @@ gwb config set shell=powershell
 | `publicBaseUrl` | empty | required for `connect=public`, must be `https://` |
 | `shell` | `git-bash` | shell for `run_command`: `git-bash` / `powershell` / `cmd` |
 | `permissionMode` | `default` | command approval policy: `review` / `default` / `auto` / `turbo` |
-| `sessionClaims` | `strict` | cross-session write-claim check: `strict` / `off` (use `off` for clients rotating session IDs) |
+| `sessionClaims` | `workspace` | write-claim mode: `workspace` (same-workspace continuable, cross-workspace isolated; leased), `strict` (per-transport-session), or `off` |
+| `claimLeaseS` | `86400` | idle lease seconds before a workspace write claim expires (default 24h) |
+| `auditRetentionDays` | `14` | days to keep rotated JSONL audit files under `<config>/audit/` (10 MiB max per file before rotation) |
 | `emergencyReadonly` | `false` | global emergency read-only stop (`true` blocks all writes and commands) |
 | `language` | auto | UI language: `en` / `zh` |
 | `holdMs` | `45000` | how long `manage_task` waits for a running task (500–55000) |

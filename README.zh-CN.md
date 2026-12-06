@@ -123,7 +123,9 @@ gwb config set shell=powershell
 | `publicBaseUrl` | 空 | `connect=public` 时必填，必须 `https://` |
 | `shell` | `git-bash` | `run_command` 使用的 shell：`git-bash` / `powershell` / `cmd` |
 | `permissionMode` | `default` | 命令审批模式：`review` / `default` / `auto` / `turbo` |
-| `sessionClaims` | `strict` | 跨会话写认领检查：`strict` / `off`（每次请求换 session ID 的客户端可设为 `off`） |
+| `sessionClaims` | `workspace` | 写认领模式：`workspace`（默认：同工作区可续写、跨工作区隔离、带租约）、`strict`（按传输会话严格隔离，可配置退回）、`off`（跳过检查） |
+| `claimLeaseS` | `86400` | 工作区写认领无活动自动释放时长（秒，默认 24 小时） |
+| `auditRetentionDays` | `14` | `<config>/audit/` 下按天滚动 JSONL 审计日志保留天数（单文件上限 10 MiB） |
 | `emergencyReadonly` | `false` | 全局只读急停开关（`true` 时拒绝一切写入与命令执行） |
 | `language` | 自动 | 界面语言：`en` / `zh` |
 | `holdMs` | `45000` | `manage_task` 等待运行中任务的时长（500–55000） |

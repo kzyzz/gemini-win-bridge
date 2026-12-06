@@ -82,8 +82,12 @@ def make_context(
     return AppContext(
         config=cfg,
         guard=PathGuard(cfg.workspace, sensitive_paths(config_dir()), lang=cfg.language),
-        sessions=SessionStore(SESSION_IDLE_S),
-        audit=AuditLog(AUDIT_MAX),
+        sessions=SessionStore(SESSION_IDLE_S, claim_lease_s=cfg.claim_lease_s),
+        audit=AuditLog(
+            AUDIT_MAX,
+            audit_dir=config_dir() / "audit",
+            retention_days=cfg.audit_retention_days,
+        ),
         approvals=Approvals(),
         lang=cfg.language,
         dangerous_ok=dangerous_ok,

@@ -13,6 +13,7 @@ class Approval:
     reason: str
     created: float
     approved: bool = False
+    workspace: str | None = None
 
 
 class Approvals:
@@ -25,12 +26,27 @@ class Approvals:
         for key in [k for k, a in self._items.items() if now - a.created > self.ttl_s]:
             del self._items[key]
 
-    def create(self, session_id: str, command: str, reason: str, now: float | None = None) -> Approval:
+    def create(
+        self,
+        session_id: str,
+        command: str,
+        reason: str,
+        now: float | None = None,
+        *,
+        workspace: str | None = None,
+    ) -> Approval:
         now = time.time() if now is None else now
         self._purge(now)
         while len(self._items) >= self.max_pending:
             del self._items[next(iter(self._items))]
-        approval = Approval(secrets.token_hex(6), session_id, command, reason, now)
+        approval = Approval(
+            secrets.token_hex(6),
+            session_id,
+            command,
+            reason,
+            now,
+            workspace=workspace,
+        )
         self._items[approval.id] = approval
         return approval
 
@@ -56,11 +72,27 @@ class Approvals:
     def deny(self, approval_id: str) -> bool:
         return self._items.pop(approval_id, None) is not None
 
-    def consume(self, command: str, session_id: str, now: float | None = None) -> Approval | None:
+    def consume(
+        self,
+        command: str,
+        session_id: str,
+        now: float | None = None,
+        *,
+        workspace: str | None = None,
+        allow_workspace_match: bool = False,
+    ) -> Approval | None:
         now = time.time() if now is None else now
         self._purge(now)
         for key, approval in list(self._items.items()):
-            if approval.approved and approval.command == command and approval.session_id == session_id:
+            if not approval.approved or approval.command != command:
+                continue
+            same_session = approval.session_id == session_id
+            same_workspace = (
+                allow_workspace_match
+                and workspace is not None
+                and approval.workspace == workspace
+            )
+            if same_session or same_workspace:
                 del self._items[key]
                 return approval
         return None

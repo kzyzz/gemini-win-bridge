@@ -151,6 +151,7 @@ async def test_write_file_creates_and_existing_needs_overwrite(ctx, ws):
 
 
 async def test_write_claims_are_enforced_across_sessions(ctx, ws):
+    ctx.config.session_claims = "strict"
     b = ws / "a" / "b.txt"
     blocks, err = await as_session("S1", ctx, "write_file", Path=str(b), Content="x")
     assert err is False
@@ -215,6 +216,7 @@ async def test_artifact_metadata_is_accepted_and_ignored(ctx, ws):
 
 
 async def test_edit_file_replaces_and_claims(ctx, ws):
+    ctx.config.session_claims = "strict"
     p = ws / "e.txt"
     p.write_text("aaa\nbbb\nccc\n", encoding="utf-8")
     blocks, err = await as_session(

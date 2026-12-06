@@ -15,8 +15,9 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from gwb.commands.tasks import TaskRegistry
+from gwb.constants import CLAIM_LEASE_S
 from gwb.files.paths import resolve_real
-from gwb.runtime.claims import Claims
+from gwb.runtime.claims import Claims, WorkspaceClaimStore
 
 CONFINEMENT_MODES = ("open", "write_fence", "full_jail")
 
@@ -76,9 +77,31 @@ class Session:
 class SessionStore:
     """All live sessions, with idle-timeout cleanup."""
 
-    def __init__(self, idle_s: int) -> None:
+    def __init__(self, idle_s: int, *, claim_lease_s: int = CLAIM_LEASE_S) -> None:
         self.idle_s = idle_s
         self._sessions: dict[str, Session] = {}
+        self.workspace_claims = WorkspaceClaimStore(lease_s=claim_lease_s)
+        self.workspace_tasks: dict[str, TaskRegistry] = {}
+        self.workspace_fences: dict[str, str] = {}
+        self.last_active_workspace: str | None = None
+
+    def tasks_for_workspace(self, workspace: str) -> TaskRegistry:
+        """Return the TaskRegistry bound to normalized *workspace*."""
+        key = resolve_real(workspace)
+        reg = self.workspace_tasks.get(key)
+        if reg is None:
+            reg = TaskRegistry()
+            self.workspace_tasks[key] = reg
+        return reg
+
+    def record_workspace_activity(self, workspace: str | None) -> None:
+        """Remember the most recently active normalized workspace."""
+        if workspace:
+            self.last_active_workspace = resolve_real(workspace)
+
+    def has(self, sid: str) -> bool:
+        """True if *sid* currently exists in the store."""
+        return sid in self._sessions
 
     def get(self, sid: str) -> Session:
         """Return the session for *sid*, creating it when missing.

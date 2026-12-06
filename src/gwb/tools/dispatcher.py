@@ -148,25 +148,49 @@ class Dispatcher:
         effective session id.
         """
         call_args = args if args is not None else {}
+        effective_sid = session_id or current_session_id()
+        is_new_session = bool(session_id and not self._ctx.sessions.has(effective_sid))
         token = bind_session(session_id) if session_id else None
         ro_token = bind_readonly(True) if self._readonly else None
         try:
+            if is_new_session:
+                self._ctx.sessions.get(effective_sid)
+                self._ctx.audit.add(
+                    effective_sid,
+                    "session_new",
+                    {},
+                    True,
+                    "created",
+                    event="session_new",
+                    workspace=self._workspace_for_args(call_args),
+                )
             handler = self._handlers.get(name)
             if handler is None:
                 blocks = [text(t("tool.unknown", self._ctx.lang))]
-                self._record(name, call_args, blocks, ok=False)
+                self._record(name, call_args, blocks, ok=False, reason="unknown_tool")
                 return blocks, True
             try:
                 blocks = await handler(self._ctx, call_args)
-            except (ToolError, PathError, ValueError, ConfigError) as e:
+            except PathError as e:
                 blocks = [text(str(e))]
-                self._record(name, call_args, blocks, ok=False)
+                self._record(name, call_args, blocks, ok=False, reason="path_denied")
+                return blocks, True
+            except (ToolError, ValueError, ConfigError) as e:
+                msg = str(e)
+                blocks = [text(msg)]
+                reason = _classify_error_reason(msg)
+                event = "claim_conflict" if reason == "claim_conflict" else "tool_call"
+                self._record(
+                    name, call_args, blocks, ok=False, event=event, reason=reason
+                )
                 return blocks, True
             except Exception as e:
                 # Unexpected failures surface as the exception type name
                 # only: no message, no stack, nothing leaks to the model.
                 blocks = [text(f"internal error: {type(e).__name__}")]
-                self._record(name, call_args, blocks, ok=False)
+                self._record(
+                    name, call_args, blocks, ok=False, reason=type(e).__name__
+                )
                 return blocks, True
             self._record(name, call_args, blocks, ok=True)
             return blocks, False
@@ -176,11 +200,67 @@ class Dispatcher:
             if token is not None:
                 reset_session(token)
 
+    def _workspace_for_args(self, args: dict) -> str | None:
+        candidates: list[str] = []
+        for key in ("Path", "path", "Workspace", "workspace"):
+            val = args.get(key)
+            if isinstance(val, str) and val:
+                candidates.append(val)
+        paths_val = args.get("Paths") or args.get("paths")
+        if isinstance(paths_val, list):
+            for p in paths_val:
+                if isinstance(p, str) and p:
+                    candidates.append(p)
+        patches_val = args.get("Patches") or args.get("patches")
+        if isinstance(patches_val, list):
+            for item in patches_val:
+                if isinstance(item, dict) and isinstance(item.get("Path"), str):
+                    candidates.append(item["Path"])
+        for raw in candidates:
+            ws = self._ctx.guard.workspace_for(raw)
+            if ws is not None:
+                return ws
+        sid = current_session_id()
+        if self._ctx.sessions.has(sid):
+            bound = self._ctx.sessions.get(sid).bound_root
+            if bound:
+                return self._ctx.guard.workspace_for(bound) or bound
+        return None
+
     def _record(
-        self, name: str, args: dict, blocks: list[dict], ok: bool
+        self,
+        name: str,
+        args: dict,
+        blocks: list[dict],
+        ok: bool,
+        *,
+        event: str = "tool_call",
+        reason: str | None = None,
     ) -> None:
         """Append the audit entry for this call under the live session."""
-        self._ctx.audit.add(current_session_id(), name, args, ok, summarize(blocks))
+        self._ctx.audit.add(
+            current_session_id(),
+            name,
+            args,
+            ok,
+            summarize(blocks),
+            event=event,
+            reason=reason,
+            workspace=self._workspace_for_args(args),
+        )
+
+
+def _classify_error_reason(msg: str) -> str:
+    low = msg.lower()
+    if "claimed by" in low or "claim conflict" in low or "已被" in msg and "认领" in msg:
+        return "claim_conflict"
+    if "emergency read-only" in low or "紧急只读" in msg:
+        return "emergency_readonly"
+    if "approval" in low or "审批" in msg:
+        return "approval_required"
+    if "confinement" in low or "围栏" in msg:
+        return "confinement_denied"
+    return "error"
 
 
 # The handler modules import *this* module (ToolError, text, the
