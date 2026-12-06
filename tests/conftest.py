@@ -46,6 +46,12 @@ def unmount_subst(drive: str) -> None:
     subprocess.run(["subst", drive, "/d"], capture_output=True)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_config_dir(tmp_path, monkeypatch):
+    """Prevent tests from reading or writing the user's real config/history dir."""
+    monkeypatch.setenv("GWB_CONFIG_DIR", str(tmp_path / "gwb_cfg"))
+
+
 @pytest.fixture
 def ws(tmp_path):
     """Workspace root: ``tmp_path/ws``, already created."""

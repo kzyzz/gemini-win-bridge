@@ -139,6 +139,8 @@ gwb config set shell=powershell
 | `publicBaseUrl` | empty | required for `connect=public`, must be `https://` |
 | `shell` | `git-bash` | shell for `run_command`: `git-bash` / `powershell` / `cmd` |
 | `permissionMode` | `default` | command approval policy: `review` / `default` / `auto` / `turbo` |
+| `sessionClaims` | `strict` | cross-session write-claim check: `strict` / `off` (use `off` for clients rotating session IDs) |
+| `emergencyReadonly` | `false` | global emergency read-only stop (`true` blocks all writes and commands) |
 | `language` | auto | UI language: `en` / `zh` |
 | `holdMs` | `45000` | how long `manage_task` waits for a running task (500–55000) |
 
@@ -159,6 +161,8 @@ owner password hash), `clients.json` (registered OAuth clients) and
 | `gwb url` | print the MCP URL for the configured mode |
 | `gwb status` | report the running server (pid, port, URL) |
 | `gwb stop` | stop the running server and its process tree |
+| `gwb stop-writes` | enable global emergency read-only stop |
+| `gwb resume-writes` | disable global emergency read-only stop |
 | `gwb config show\|path\|set key=value` | inspect or change `config.json` |
 | `gwb workspace list\|add\|remove <dir>` | manage allowed workspace roots (supports `.`) |
 | `gwb serve [--port N] [--no-tunnel]` | start the MCP server, local or tunneled |
@@ -168,12 +172,14 @@ owner password hash), `clients.json` (registered OAuth clients) and
 
 | Tool | One-liner |
 |------|-----------|
-| `read_file` | read a text or binary file slice (max 800 lines / 45 KB per call; images inlined) |
+| `read_file` | read a text, Office (`.docx`/`.xlsx`/`.pptx`), PDF (`.pdf`), or image file (max 800 lines / 45 KB per call; images inlined) |
 | `write_file` | create, overwrite (atomic) or append to a file |
 | `edit_file` | exact-match replace that preserves the file's line endings and BOM |
+| `apply_patch` | atomically apply contextual patches across one or more files (pre-write snapshotted) |
 | `list_dir` | list one directory (max 500 entries) |
-| `read_files` | batch-read up to 20 files in one call (90 KB total cap) |
-| `project_summary` | compact directory tree and git status in one call |
+| `read_files` | batch-read up to 20 files in one call (90 KB cap; small images inlined) |
+| `code_outline` | return class/function/method signatures and line numbers (Python AST + approximate JS/TS) |
+| `project_summary` | compact directory tree, git status, and optional root symbol outline in one call |
 | `grep_search` | text or regex search (max 100 hits) |
 | `find_by_name` | glob file-name search (max 100 hits) |
 | `run_command` | run a shell command with a wait window, background tasks and input |
@@ -211,6 +217,22 @@ are blocked even inside a workspace root (reads remain allowed). Commands
 targeting persistence locations (`.git/hooks`, `.git/config`, shell profiles,
 Startup folders, `schtasks /create`, registry `Run`/`RunOnce`) require
 per-command `/web` approval.
+
+**Read-only endpoint (`/mcp/readonly`).** A second Streamable HTTP endpoint
+at `/mcp/readonly` exposes only read-only tools (`read_file`, `read_files`,
+`list_dir`, `project_summary`, `code_outline`, `grep_search`, `find_by_name`, `server_info`).
+OAuth tokens issued for `/mcp/readonly` carry scope `server:read` and are
+rejected on `/mcp`, while full-access tokens (`gemini-win-bridge`) work on both.
+In Gemini Web, register `/mcp` and `/mcp/readonly` as separate connectors
+when you want a strictly read-only connector.
+
+**Session confinement & emergency stop.** Each session can be set on `/web` to
+`open` (default), `write_fence` (writes and `run_command` cwd confined to the
+session's bound root; command-level paths still go through the command guard),
+or `full_jail` (reads and writes confined to the bound root). The `/web`
+Emergency Read-Only Stop button (and `gwb stop-writes` / `gwb resume-writes`)
+immediately blocks all file writes and commands across every session and
+persists across restarts until resumed.
 
 **Dangerous commands.** The command line is parsed per the configured
 shell and matched against rule tables for recursive deletion

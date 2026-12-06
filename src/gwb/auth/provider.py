@@ -48,8 +48,12 @@ from gwb.auth.dpapi import DPAPIError, protect, unprotect
 from gwb.config import secure_dir
 from gwb.files.write import atomic_write
 
-#: The one scope this server ever grants (design §5.8).
+#: The full-access scope this server grants (design §5.8).
 SCOPE = "gemini-win-bridge"
+#: Read-only endpoint scope (B-06).
+READONLY_SCOPE = "server:read"
+#: All scopes accepted by OAuth registration and authorization.
+ALLOWED_SCOPES = frozenset({SCOPE, READONLY_SCOPE})
 #: Seconds an authorization code lives.
 CODE_TTL = 600
 #: Seconds a parked consent request may wait for its answer — the
@@ -213,10 +217,10 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
                 "invalid_redirect_uri", "redirect_uris required"
             )
         scopes = (client_info.scope or "").split()
-        if any(scope != SCOPE for scope in scopes):
+        if any(scope not in ALLOWED_SCOPES for scope in scopes):
             raise RegistrationError(
                 "invalid_client_metadata",
-                f"only scope {SCOPE} is allowed",
+                f"only scopes {sorted(ALLOWED_SCOPES)} are allowed",
             )
         bad = [g for g in client_info.grant_types if g not in _ALLOWED_GRANTS]
         if bad:
@@ -340,14 +344,24 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
             # A wiring bug, not a client error: serve must call
             # set_issuer() once the public URL is known.
             raise RuntimeError("set_issuer() was never called")
+        res_readonly = bool(
+            params.resource
+            and str(params.resource).rstrip("/").endswith("/mcp/readonly")
+        )
+        if params.scopes:
+            if any(scope not in ALLOWED_SCOPES for scope in params.scopes):
+                raise AuthorizeError("invalid_scope", "unsupported scope")
+            granted_scopes = (
+                [READONLY_SCOPE] if res_readonly else list(params.scopes)
+            )
+        else:
+            granted_scopes = [READONLY_SCOPE] if res_readonly else [SCOPE]
         request = PendingAuthorization(
             id="req_" + secrets.token_hex(8),
             client_id=client.client_id,
             redirect_uri=str(params.redirect_uri),
             state=params.state,
-            # No scope requested means the default grant (the one every
-            # token here carries; /mcp requires it).
-            scopes=list(params.scopes) if params.scopes else [SCOPE],
+            scopes=granted_scopes,
             code_challenge=params.code_challenge,
             resource=params.resource,
             created=time.time(),

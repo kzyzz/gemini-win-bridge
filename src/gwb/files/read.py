@@ -11,6 +11,7 @@ blacklist checks of its own.
 from __future__ import annotations
 
 import base64
+import io
 import os
 import stat as stat_m
 
@@ -21,6 +22,7 @@ from gwb.constants import (
     READ_MAX_BYTES,
     READ_MAX_LINES,
 )
+from gwb.files.extract import EXTRACTABLE_EXTS, extract_document_text
 from gwb.files.paths import PathError
 
 #: PNG signature: ``89 50 4E 47 0D 0A 1A 0A``.
@@ -96,6 +98,11 @@ def read_file(
             f"file of {st.st_size} bytes exceeds the read limit "
             f"of {READ_FILE_MAX_BYTES} bytes"
         )
+    ext = os.path.splitext(path)[1].lower()
+    if ext in EXTRACTABLE_EXTS:
+        fmt, extracted = extract_document_text(path)
+        payload = f"[{fmt} extracted text]\n{extracted}".encode("utf-8")
+        return _text_blocks(io.BytesIO(payload), start_line, end_line, byte_offset)
     try:
         with open(path, "rb") as f:
             f.seek(byte_offset)

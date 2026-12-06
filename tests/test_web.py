@@ -552,7 +552,8 @@ def test_workspace_hot_reload_from_web(ws, tmp_path, monkeypatch):
         follow_redirects=False,
     )
     assert res.status_code == 303
-    assert str(extra.resolve()) in ctx.config.workspace
+    from gwb.files.paths import resolve_real
+    assert resolve_real(str(extra)) in ctx.config.workspace
     # Live PathGuard is hot-reloaded without restarting serve.
     assert ctx.guard.resolve_read(str(target_file))
 

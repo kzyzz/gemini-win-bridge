@@ -15,8 +15,9 @@ import os
 import subprocess
 
 from gwb.context import AppContext
-from gwb.files import edit, read, search, write
+from gwb.files import edit, outline, patch, read, search, write
 from gwb.files.history import record_snapshot
+from gwb.files.paths import is_within
 from gwb.i18n import t
 from gwb.runtime.session import current_session_id
 from gwb.tools.dispatcher import Handler, ToolError, opt_bool, opt_int, req, text
@@ -32,13 +33,30 @@ _SUMMARY_SKIP_DIRS = frozenset(
 def claim_or_raise(ctx: AppContext, real: str, sid: str) -> None:
     """Refuse *real* when another session has claimed it (design §5.7).
 
-    Walks every live session; the first *other* session whose claims
-    overlap *real* (equal, ancestor or descendant) wins and the write is
-    rejected with the ``tool.claimed`` message naming that session.
+    When ``ctx.config.session_claims == "off"``, cross-session claim
+    conflicts are skipped (useful for clients that rotate session IDs
+    per tool call).
     """
+    if getattr(ctx.config, "session_claims", "strict") == "off":
+        return
     for other in ctx.sessions.all():
         if other.id != sid and other.claims.conflict(real):
             raise ToolError(t("tool.claimed", ctx.lang, path=real, session=other.id))
+
+
+def check_confinement(ctx: AppContext, real: str, *, write: bool) -> None:
+    """Enforce session directory confinement (``open`` / ``write_fence`` / ``full_jail``)."""
+    session = ctx.session()
+    if session.bound_root is None:
+        session.bind_root(real)
+    if session.confinement == "open":
+        return
+    if session.confinement == "write_fence" and not write:
+        return
+    if session.bound_root and not is_within(real, session.bound_root):
+        raise ToolError(
+            f"Session confinement ({session.confinement}) restricts access to {session.bound_root}: {real}"
+        )
 
 
 async def _read_file(ctx: AppContext, args: dict) -> list[dict]:
@@ -47,6 +65,7 @@ async def _read_file(ctx: AppContext, args: dict) -> list[dict]:
     end = opt_int(args, "EndLine", None)
     offset = opt_int(args, "ByteOffset", 0)
     real = ctx.guard.resolve_read(path)
+    check_confinement(ctx, real, write=False)
     return read.read_file(real, start, end, offset)
 
 
@@ -88,12 +107,15 @@ def _authorize_file_write(
 async def _write_file(ctx: AppContext, args: dict) -> list[dict]:
     # ArtifactMetadata (object or null) is accepted for compatibility
     # with the published schema and deliberately ignored.
+    if getattr(ctx.config, "emergency_readonly", False):
+        raise ToolError("Emergency read-only stop is active; all writes are disabled.")
     path = req(args, "Path")
     content = req(args, "Content")
     overwrite = opt_bool(args, "Overwrite", False)
     append = opt_bool(args, "Append", False)
     confirm = opt_bool(args, "Confirm", False)
     real = ctx.guard.resolve_write(path)
+    check_confinement(ctx, real, write=True)
     sid = current_session_id()
     claim_or_raise(ctx, real, sid)
     op = "append" if append else "write_file"
@@ -115,12 +137,15 @@ async def _write_file(ctx: AppContext, args: dict) -> list[dict]:
 async def _edit_file(ctx: AppContext, args: dict) -> list[dict]:
     # ArtifactMetadata (object or null) is accepted for compatibility
     # with the published schema and deliberately ignored.
+    if getattr(ctx.config, "emergency_readonly", False):
+        raise ToolError("Emergency read-only stop is active; all writes are disabled.")
     path = req(args, "Path")
     target = req(args, "Target")
     replacement = req(args, "Replacement")
     replace_all = opt_bool(args, "ReplaceAll", False)
     confirm = opt_bool(args, "Confirm", False)
     real = ctx.guard.resolve_write(path)
+    check_confinement(ctx, real, write=True)
     sid = current_session_id()
     claim_or_raise(ctx, real, sid)
     digest = hashlib.sha256(
@@ -141,6 +166,7 @@ async def _edit_file(ctx: AppContext, args: dict) -> list[dict]:
 async def _list_dir(ctx: AppContext, args: dict) -> list[dict]:
     path = req(args, "Path")
     real = ctx.guard.resolve_read(path)
+    check_confinement(ctx, real, write=False)
     if not os.path.isdir(real):
         raise ToolError("Path must be a directory")
     return [text(search.list_dir(ctx.guard, real))]
@@ -153,16 +179,21 @@ async def _read_files(ctx: AppContext, args: dict) -> list[dict]:
     if len(paths) > _READ_FILES_MAX:
         raise ToolError(f"Paths supports at most {_READ_FILES_MAX} files per call")
     sections: list[str] = []
+    image_items: list[tuple[str, dict]] = []
     total = 0
     for raw_path in paths:
         try:
             real = ctx.guard.resolve_read(raw_path)
+            check_confinement(ctx, real, write=False)
             blocks = read.read_file(real, None, None, 0)
-            body = "\n".join(
-                b.get("text", "[image]") if b.get("type") == "text" else "[image]"
-                for b in blocks
-            )
-            section = f"=== {real} ===\n{body}"
+            body_parts: list[str] = []
+            for b in blocks:
+                if b.get("type") == "image":
+                    image_items.append((real, b))
+                    body_parts.append(f"[image attached: {os.path.basename(real)}]")
+                else:
+                    body_parts.append(b.get("text", ""))
+            section = f"=== {real} ===\n" + "\n".join(body_parts)
         except Exception as exc:
             section = f"=== {raw_path} ===\nERROR: {exc}"
         encoded = section.encode("utf-8", errors="replace")
@@ -171,14 +202,81 @@ async def _read_files(ctx: AppContext, args: dict) -> list[dict]:
             break
         sections.append(section)
         total += len(encoded)
-    return [text("\n\n".join(sections))]
+    out: list[dict] = [text("\n\n".join(sections))]
+    if len(image_items) == 1:
+        out.append(image_items[0][1])
+    elif len(image_items) > 1:
+        for img_path, img_block in image_items:
+            out.append(text(f"[image: {os.path.basename(img_path)}]"))
+            out.append(img_block)
+    return out
+
+
+async def _code_outline(ctx: AppContext, args: dict) -> list[dict]:
+    path = req(args, "Path")
+    real = ctx.guard.resolve_read(path)
+    check_confinement(ctx, real, write=False)
+    out = outline.code_outline(ctx.guard, real, skip_dirs=_SUMMARY_SKIP_DIRS)
+    return [text(out)]
+
+
+async def _apply_patch(ctx: AppContext, args: dict) -> list[dict]:
+    if getattr(ctx.config, "emergency_readonly", False):
+        raise ToolError("Emergency read-only stop is active; all writes are disabled.")
+    raw_patches = args.get("Patches")
+    if not isinstance(raw_patches, list) or not raw_patches:
+        raise ToolError("Patches must be a non-empty list of patch objects")
+    confirm = opt_bool(args, "Confirm", False)
+    sid = current_session_id()
+    hunks: list[patch.PatchHunk] = []
+    for item in raw_patches:
+        if not isinstance(item, dict):
+            raise ToolError("Each entry in Patches must be an object")
+        raw_p = item.get("Path")
+        target = item.get("Target")
+        replacement = item.get("Replacement")
+        if not isinstance(raw_p, str) or not isinstance(target, str) or not isinstance(replacement, str):
+            raise ToolError("Each patch requires string Path, Target, and Replacement")
+        before = item.get("ContextBefore") or ""
+        after = item.get("ContextAfter") or ""
+        if not isinstance(before, str) or not isinstance(after, str):
+            raise ToolError("ContextBefore and ContextAfter must be strings")
+        real = ctx.guard.resolve_write(raw_p)
+        check_confinement(ctx, real, write=True)
+        claim_or_raise(ctx, real, sid)
+        hunks.append(
+            patch.PatchHunk(
+                path=real,
+                target=target,
+                replacement=replacement,
+                context_before=before,
+                context_after=after,
+            )
+        )
+    digest_src = "\0".join(
+        f"{h.path}:{h.context_before}:{h.target}:{h.context_after}:{h.replacement}"
+        for h in hunks
+    )
+    digest = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()[:12]
+    unique_paths = sorted({h.path for h in hunks})
+    scope_label = unique_paths[0] if len(unique_paths) == 1 else f"{len(unique_paths)} files ({unique_paths[0]}, ...)"
+    _authorize_file_write(ctx, "apply_patch", scope_label, digest, confirm, sid)
+    modified = patch.apply_patches(
+        hunks,
+        before_write=lambda p: record_snapshot(p, sid, "apply_patch"),
+    )
+    for m in modified:
+        ctx.session().claims.claim(m)
+    return [text(f"applied {len(hunks)} patch(es) to {len(modified)} file(s): " + ", ".join(modified))]
 
 
 async def _project_summary(ctx: AppContext, args: dict) -> list[dict]:
     path = req(args, "Path")
     max_depth = max(1, min(4, opt_int(args, "MaxDepth", 2) or 2))
     max_entries = max(10, min(500, opt_int(args, "MaxEntries", 200) or 200))
+    include_outline = opt_bool(args, "IncludeOutline", False)
     real = ctx.guard.resolve_read(path)
+    check_confinement(ctx, real, write=False)
     if not os.path.isdir(real):
         raise ToolError("Path must be a directory")
 
@@ -226,13 +324,25 @@ async def _project_summary(ctx: AppContext, args: dict) -> list[dict]:
         except (OSError, subprocess.SubprocessError):
             git_status = None
 
-    summary = {
+    summary: dict = {
         "root": real,
         "max_depth": max_depth,
         "truncated": truncated,
         "entries": entries,
         "git_status": git_status,
     }
+    if include_outline:
+        root_outlines: dict[str, list[str]] = {}
+        for entry in entries:
+            if "/" in entry:
+                continue
+            fpath = os.path.join(real, entry)
+            if os.path.splitext(entry)[1].lower() in outline.SUPPORTED_EXTS:
+                try:
+                    root_outlines[entry] = outline.outline_file(ctx.guard.resolve_read(fpath))
+                except Exception:
+                    continue
+        summary["outline"] = root_outlines
     return [text(json.dumps(summary, ensure_ascii=False, indent=2))]
 
 
@@ -242,7 +352,9 @@ def handlers() -> dict[str, Handler]:
         "read_file": _read_file,
         "write_file": _write_file,
         "edit_file": _edit_file,
+        "apply_patch": _apply_patch,
         "list_dir": _list_dir,
         "read_files": _read_files,
+        "code_outline": _code_outline,
         "project_summary": _project_summary,
     }

@@ -19,16 +19,30 @@ OAuth consent page that ``cli.cmd_serve`` passes in.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import socket
 import threading
 import time
 from typing import Callable
 
 import uvicorn
+from mcp.server.auth.middleware.auth_context import AuthContextMiddleware
+from mcp.server.auth.middleware.bearer_auth import (
+    AuthenticatedUser,
+    RequireAuthMiddleware,
+)
+from mcp.server.auth.routes import (
+    build_resource_metadata_url,
+    create_protected_resource_routes,
+)
 from mcp.server.auth.settings import (
     AuthSettings,
     ClientRegistrationOptions,
     RevocationOptions,
+)
+from mcp.server.streamable_http_manager import (
+    StreamableHTTPASGIApp,
+    StreamableHTTPSessionManager,
 )
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
@@ -36,7 +50,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from gwb.auth.provider import SCOPE
+from gwb.auth.provider import READONLY_SCOPE, SCOPE
 from gwb.auth.verifier import BridgeTokenVerifier
 from gwb.config import Config, ConfigError
 from gwb.constants import MAX_PORT_ATTEMPTS
@@ -137,6 +151,32 @@ def health_endpoint(ctx: AppContext) -> Callable:
     return health
 
 
+class _RequireAnyScopeMiddleware(RequireAuthMiddleware):
+    """Require at least one of *allowed_scopes* on the bearer token."""
+
+    async def __call__(self, scope, receive, send) -> None:
+        auth_user = scope.get("user")
+        if not isinstance(auth_user, AuthenticatedUser):
+            await self._send_auth_error(
+                send,
+                status_code=401,
+                error="invalid_token",
+                description="Authentication required",
+            )
+            return
+        auth_credentials = scope.get("auth")
+        token_scopes = set(auth_credentials.scopes) if auth_credentials else set()
+        if not any(s in token_scopes for s in self.required_scopes):
+            await self._send_auth_error(
+                send,
+                status_code=403,
+                error="insufficient_scope",
+                description=f"Required one of scopes: {', '.join(self.required_scopes)}",
+            )
+            return
+        await self.app(scope, receive, send)
+
+
 def build_http_app(
     ctx: AppContext,
     cfg: Config,
@@ -153,20 +193,28 @@ def build_http_app(
     consent page) ride along as custom routes on the same app.
 
     Local mode passes neither ``provider`` nor ``issuer_url``: the SDK
-    serves ``/mcp`` unauthenticated (Task 24 behavior, unchanged).
+    serves ``/mcp`` and ``/mcp/readonly`` unauthenticated.
     Remote modes pass both, and the full OAuth 2.1 authorization server
-    mounts around ``/mcp`` — dynamic registration, authorize, token,
-    revocation and both well-known metadata documents, with ``/mcp``
-    itself answering 401 + ``WWW-Authenticate`` until a bearer arrives.
-    A missing ``token_verifier`` defaults to the provider's own
-    registry (:class:`~gwb.auth.verifier.BridgeTokenVerifier`).
+    mounts around ``/mcp`` (requiring ``gemini-win-bridge``) and
+    ``/mcp/readonly`` (accepting ``server:read`` or ``gemini-win-bridge``).
     """
     server, _ = build_server(ctx)
+    ro_server, _ = build_server(ctx, readonly=True)
+    security = allowed_hosts_for(cfg, hostnames or [])
+    ro_session_manager = StreamableHTTPSessionManager(
+        app=ro_server,
+        json_response=False,
+        stateless=False,
+        security_settings=security,
+        session_idle_timeout=1800,
+    )
+    ro_asgi = StreamableHTTPASGIApp(ro_session_manager)
+
     routes = [Route("/healthz", health_endpoint(ctx), methods=["GET"])]
     routes += extra_routes or []
     auth = None
-    if provider is not None and issuer_url:
-        issuer = issuer_url.rstrip("/")
+    issuer = issuer_url.rstrip("/") if issuer_url else None
+    if provider is not None and issuer:
         if token_verifier is None:
             token_verifier = BridgeTokenVerifier(provider)
         auth = AuthSettings(
@@ -176,22 +224,58 @@ def build_http_app(
             validate_token_resource=False,
             client_registration_options=ClientRegistrationOptions(
                 enabled=True,
-                valid_scopes=[SCOPE],
+                valid_scopes=[SCOPE, READONLY_SCOPE],
                 default_scopes=[SCOPE],
             ),
             # Without this the /revoke endpoint never mounts, and the
             # brief's revocation scenario would 404.
             revocation_options=RevocationOptions(enabled=True),
         )
-    return server.streamable_http_app(
+    if token_verifier is not None:
+        ro_meta = (
+            build_resource_metadata_url(f"{issuer}/mcp/readonly")
+            if issuer
+            else None
+        )
+        routes.append(
+            Route(
+                "/mcp/readonly",
+                endpoint=_RequireAnyScopeMiddleware(
+                    ro_asgi, [READONLY_SCOPE, SCOPE], ro_meta
+                ),
+            )
+        )
+        if issuer:
+            routes.extend(
+                create_protected_resource_routes(
+                    resource_url=f"{issuer}/mcp/readonly",
+                    authorization_servers=[issuer],
+                    scopes_supported=[READONLY_SCOPE],
+                )
+            )
+    else:
+        routes.append(Route("/mcp/readonly", endpoint=ro_asgi))
+
+    app = server.streamable_http_app(
         host=cfg.bind_host(),
-        transport_security=allowed_hosts_for(cfg, hostnames or []),
+        transport_security=security,
         auth=auth,
         token_verifier=token_verifier,
         auth_server_provider=provider,
         custom_starlette_routes=routes,
         session_idle_timeout=1800,
     )
+    main_lifespan = app.router.lifespan_context
+
+    @contextlib.asynccontextmanager
+    async def _combined_lifespan(starlette_app):
+        async with contextlib.AsyncExitStack() as stack:
+            await stack.enter_async_context(main_lifespan(starlette_app))
+            await stack.enter_async_context(ro_session_manager.run())
+            yield
+
+    app.router.lifespan_context = _combined_lifespan
+    return app
 
 
 async def serve_http(

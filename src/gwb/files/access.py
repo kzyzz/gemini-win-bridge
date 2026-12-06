@@ -75,6 +75,21 @@ def _is_write_blocked(real: str) -> bool:
     return False
 
 
+def validate_workspace_root(raw: str, cfg_dir: Path | None) -> str:
+    """Normalize *raw* via ``resolve_real`` and reject missing or sensitive dirs."""
+    if not raw or not is_absolute(raw):
+        raise ValueError(f"workspace path must be absolute: {raw!r}")
+    real = resolve_real(raw)
+    if not os.path.isdir(real):
+        raise ValueError(f"directory does not exist: {real}")
+    for sens in sensitive_paths(cfg_dir):
+        if is_within(real, sens):
+            raise ValueError(
+                f"cannot add sensitive/credential directory as workspace root: {real}"
+            )
+    return real
+
+
 class PathGuard:
     """Gate between raw user paths and the filesystem.
 

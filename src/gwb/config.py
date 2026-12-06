@@ -27,6 +27,7 @@ from gwb.files import paths
 
 CONNECT_MODES = frozenset({"local", "tailscale", "cloudflare", "public"})
 PERMISSION_MODES = ("review", "default", "auto", "turbo")
+SESSION_CLAIM_MODES = ("strict", "off")
 
 # JSON key names accepted in config.json (and by set_config_value).
 JSON_KEYS = frozenset(
@@ -40,6 +41,8 @@ JSON_KEYS = frozenset(
         "language",
         "shell",
         "permissionMode",
+        "sessionClaims",
+        "emergencyReadonly",
     }
 )
 
@@ -90,6 +93,8 @@ class Config:
     language: str = field(default_factory=_detect_language)
     shell: str = "git-bash"
     permission_mode: str = "default"
+    session_claims: str = "strict"
+    emergency_readonly: bool = False
 
     def bind_host(self) -> str:
         """Host the server should bind to.
@@ -118,6 +123,8 @@ class Config:
             "language": self.language,
             "shell": self.shell,
             "permissionMode": self.permission_mode,
+            "sessionClaims": self.session_claims,
+            "emergencyReadonly": self.emergency_readonly,
         }
 
 
@@ -224,6 +231,16 @@ def parse_config(data: dict) -> Config:
             f"permissionMode must be one of {list(PERMISSION_MODES)}, got {permission_mode!r}"
         )
 
+    session_claims = data.get("sessionClaims", "strict")
+    if session_claims not in SESSION_CLAIM_MODES:
+        raise ConfigError(
+            f"sessionClaims must be one of {list(SESSION_CLAIM_MODES)}, got {session_claims!r}"
+        )
+
+    emergency_readonly = data.get("emergencyReadonly", False)
+    if not isinstance(emergency_readonly, bool):
+        raise ConfigError("emergencyReadonly must be a boolean")
+
     return Config(
         connect=connect,
         listen_port=listen_port,
@@ -234,6 +251,8 @@ def parse_config(data: dict) -> Config:
         language=language,
         shell=shell,
         permission_mode=permission_mode,
+        session_claims=session_claims,
+        emergency_readonly=emergency_readonly,
     )
 
 
@@ -275,6 +294,15 @@ def set_config_value(key: str, value: str) -> Config:
             value = int(value)
         except (TypeError, ValueError) as exc:
             raise ConfigError(f"{key} must be an integer") from exc
+    elif key == "emergencyReadonly":
+        if isinstance(value, str):
+            low = value.strip().lower()
+            if low in ("true", "1", "yes", "on"):
+                value = True
+            elif low in ("false", "0", "no", "off"):
+                value = False
+            else:
+                raise ConfigError("emergencyReadonly must be a boolean")
     data[key] = value
     new_cfg = parse_config(data)
     save_config(new_cfg)

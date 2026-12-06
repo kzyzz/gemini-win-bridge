@@ -33,15 +33,17 @@ from starlette.routing import Route
 from gwb.auth.owner import verify_token
 from gwb.commands.tasks import Task
 from gwb.commands.terminate import has_console, terminate_tree
-from gwb.config import PERMISSION_MODES, Config, save_config
+from gwb.config import PERMISSION_MODES, Config, config_dir, save_config
 from gwb.constants import APPROVAL_TTL_S
 from gwb.context import AppContext
+from gwb.files.access import validate_workspace_root
 from gwb.files.history import SnapshotEntry, list_snapshots, restore_snapshot
-from gwb.files.paths import PathError
+from gwb.files.paths import PathError, resolve_real
 from gwb.i18n import t
+from gwb.runtime.session import CONFINEMENT_MODES, Session
 from gwb.security.approvals import Approval
 from gwb.tools.command_tools import TURBO_TTL_S, _check_turbo_expiry
-from gwb.web.notify import last_toast_error
+from gwb.web.notify import last_toast_error, notify_message
 from gwb.web.cookies import (
     CSRF_COOKIE,
     OWNER_COOKIE,
@@ -184,6 +186,8 @@ def render_home(
     toast_error: str | None = None,
     turbo_remaining: int | None = None,
     turbo_expired: bool = False,
+    emergency_readonly: bool = False,
+    sessions: list[Session] | None = None,
 ) -> str:
     """The console home: pending approvals, running tasks, recent activity.
 
@@ -199,6 +203,26 @@ def render_home(
             t("web.logout", lang),
         )
     )
+    if emergency_readonly:
+        parts.append(
+            '<p class="msg" style="color:#f85149"><strong>EMERGENCY READ-ONLY ACTIVE</strong>: '
+            "all file writes and command executions are blocked.</p>"
+        )
+        parts.append(
+            _post_form(
+                "/web/emergency",
+                {"action": "resume", "csrf_token": csrf},
+                "Resume Writes",
+            )
+        )
+    else:
+        parts.append(
+            _post_form(
+                "/web/emergency",
+                {"action": "stop", "csrf_token": csrf},
+                "Emergency Read-Only Stop",
+            )
+        )
     if toast_error:
         parts.append(
             f'<p class="msg">Toast notification error: {escape(toast_error)}</p>'
@@ -242,8 +266,13 @@ def render_home(
                 if len(ws_list) > 1
                 else ""
             )
+            status_badge = (
+                "<span>OK</span>"
+                if os.path.isdir(root)
+                else '<span style="color:#f85149">MISSING</span>'
+            )
             ws_rows.append(
-                f"<tr><td><pre>{escape(root)}</pre></td><td>{rm_btn}</td></tr>"
+                f"<tr><td><pre>{escape(root)}</pre></td><td>{status_badge}</td><td>{rm_btn}</td></tr>"
             )
         parts.append("<table>" + "".join(ws_rows) + "</table>")
     parts.append(
@@ -254,6 +283,39 @@ def render_home(
         f'<button type="submit">{escape(t("web.workspace_add", lang))}</button>'
         "</form>"
     )
+
+    # --- sessions & confinement (B-07) ---------------------------------------
+    parts.append("<h2>Sessions</h2>")
+    sess_list = list(sessions or ())
+    if sess_list:
+        srows = [
+            "<tr><th>Session</th><th>Confinement</th><th>Bound Root</th><th>Update</th></tr>"
+        ]
+        for s in sess_list:
+            opts = "".join(
+                f'<option value="{escape(m)}"{" selected" if m == s.confinement else ""}>{escape(m)}</option>'
+                for m in CONFINEMENT_MODES
+            )
+            bound_val = s.bound_root or ""
+            srows.append(
+                "<tr>"
+                f"<td>{escape(s.id)}</td>"
+                f"<td>{escape(s.confinement)}</td>"
+                f"<td><pre>{escape(bound_val or '-')}</pre></td>"
+                "<td>"
+                '<form method="post" action="/web/session">'
+                f'<input type="hidden" name="csrf_token" value="{escape(csrf)}">'
+                f'<input type="hidden" name="session_id" value="{escape(s.id)}">'
+                f'<select name="confinement">{opts}</select> '
+                f'<input type="text" name="bound_root" value="{escape(bound_val)}" placeholder="Bound root (optional)" size="28"> '
+                '<button type="submit">Save</button>'
+                "</form>"
+                "</td>"
+                "</tr>"
+            )
+        parts.append("<table>" + "".join(srows) + "</table>")
+    else:
+        parts.append('<p class="muted">No active sessions.</p>')
 
     # --- pending approvals ---------------------------------------------------
     parts.append(f"<h2>{escape(t('web.pending', lang))}</h2>")
@@ -423,6 +485,30 @@ def render_turbo_confirm(csrf: str, lang: str) -> str:
     return layout("Confirm Turbo Mode", body, lang)
 
 
+def render_emergency_confirm(csrf: str, lang: str) -> str:
+    """Two-step confirmation page before enabling global emergency stop (B-08)."""
+    body = "\n".join(
+        (
+            _title_h1(lang),
+            "<h2>Confirm Emergency Read-Only Stop</h2>",
+            '<p class="msg">Enabling emergency read-only stop immediately blocks all file writes, '
+            "edits, and command executions across every session (including turbo and auto) until "
+            "you manually resume.</p>",
+            _post_form(
+                "/web/emergency",
+                {
+                    "action": "stop",
+                    "confirm_emergency": "1",
+                    "csrf_token": csrf,
+                },
+                "Confirm Emergency Stop",
+            ),
+            '<p><a href="/web">Cancel</a></p>',
+        )
+    )
+    return layout("Confirm Emergency Stop", body, lang)
+
+
 def no_password_page(lang: str) -> str:
     """The page every /web URL shows while no owner password exists."""
     body = "\n".join(
@@ -581,6 +667,8 @@ def web_routes(
                 toast_error=last_toast_error(),
                 turbo_remaining=turbo_rem,
                 turbo_expired=ctx.turbo_expired_notice,
+                emergency_readonly=ctx.config.emergency_readonly,
+                sessions=ctx.sessions.all(),
             ),
             headers=_headers(),
         )
@@ -754,22 +842,23 @@ def web_routes(
         raw_path = str(form.get("path") or "").strip()
         roots = list(ctx.config.workspace)
         if action == "add":
-            if not raw_path or not os.path.isabs(raw_path) or not Path(raw_path).is_dir():
+            try:
+                resolved = validate_workspace_root(raw_path, config_dir())
+            except ValueError as exc:
                 return PlainTextResponse(
-                    t("web.workspace_bad", lang, detail=raw_path or "<empty>"),
+                    t("web.workspace_bad", lang, detail=str(exc)),
                     status_code=400,
                     headers=_headers(),
                 )
-            resolved = str(Path(raw_path).resolve())
-            existing = {os.path.normcase(os.path.realpath(r)) for r in roots}
+            existing = {os.path.normcase(resolve_real(r)) for r in roots}
             if os.path.normcase(resolved) not in existing:
                 roots.append(resolved)
         elif action == "remove":
-            target_norm = os.path.normcase(os.path.realpath(raw_path)) if raw_path else ""
+            target_norm = os.path.normcase(resolve_real(raw_path)) if raw_path else ""
             filtered = [
                 r
                 for r in roots
-                if r != raw_path and os.path.normcase(os.path.realpath(r)) != target_norm
+                if r != raw_path and os.path.normcase(resolve_real(r)) != target_norm
             ]
             if not filtered or len(filtered) == len(roots):
                 return PlainTextResponse(
@@ -785,6 +874,82 @@ def web_routes(
         ctx.reload_workspace(roots)
         cfg.workspace = list(ctx.config.workspace)
         save_config(ctx.config)
+        return _redirect("/web")
+
+    async def emergency(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        action = str(form.get("action") or "")
+        if action == "stop":
+            if str(form.get("confirm_emergency") or "") != "1":
+                csrf = str(form.get("csrf_token") or "")
+                return HTMLResponse(
+                    render_emergency_confirm(csrf, lang),
+                    headers=_headers(),
+                )
+            active = True
+        elif action == "resume":
+            active = False
+        else:
+            return PlainTextResponse(
+                t("web.not_found", lang), status_code=400, headers=_headers()
+            )
+        ctx.config.emergency_readonly = active
+        cfg.emergency_readonly = active
+        save_config(ctx.config)
+        ctx.audit.add(
+            "owner",
+            "emergency_readonly",
+            {"active": active},
+            True,
+            "enabled" if active else "resumed",
+        )
+        notify_message(
+            "gwb: Emergency stop" if active else "gwb: Resumed",
+            (
+                "Emergency read-only stop enabled."
+                if active
+                else "Emergency read-only stop disabled."
+            ),
+            ctx.web_base,
+            audit=ctx.audit,
+        )
+        return _redirect("/web")
+
+    async def session_update(request: Request):
+        gate = require_owner(request)
+        if gate is not None:
+            return gate
+        form = await request.form()
+        bad = check_csrf(request, form, csrf_secret)
+        if bad is not None:
+            return bad
+        sid = str(form.get("session_id") or "")
+        mode = str(form.get("confinement") or "")
+        bound_raw = str(form.get("bound_root") or "").strip()
+        if not sid or mode not in CONFINEMENT_MODES:
+            return PlainTextResponse(
+                t("web.not_found", lang), status_code=400, headers=_headers()
+            )
+        session = ctx.sessions.get(sid)
+        session.confinement = mode
+        if bound_raw:
+            try:
+                session.bound_root = ctx.guard.resolve_read(bound_raw)
+            except PathError as exc:
+                return PlainTextResponse(str(exc), status_code=400, headers=_headers())
+        ctx.audit.add(
+            "owner",
+            "session_confinement",
+            {"session_id": sid, "confinement": mode, "bound_root": session.bound_root},
+            True,
+            f"{sid}:{mode}",
+        )
         return _redirect("/web")
 
     async def logout(request: Request):
@@ -812,6 +977,8 @@ def web_routes(
         Route("/web/deny", deny, methods=["POST"]),
         Route("/web/kill", kill, methods=["POST"]),
         Route("/web/permission", permission, methods=["POST"]),
+        Route("/web/emergency", emergency, methods=["POST"]),
+        Route("/web/session", session_update, methods=["POST"]),
         Route("/web/history/restore", history_restore, methods=["POST"]),
         Route("/web/workspace", workspace, methods=["POST"]),
         Route("/web/logout", logout, methods=["POST"]),

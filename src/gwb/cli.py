@@ -42,7 +42,10 @@ from gwb.config import (
 from gwb.constants import SHELLS
 from gwb.context import make_context
 from gwb.doctor import format_report, run_doctor
+from gwb.files.access import validate_workspace_root
+from gwb.files.paths import resolve_real
 from gwb.i18n import t
+from gwb.web.notify import ensure_app_id, notify_message
 from gwb.server.http_app import build_http_app, pick_port, serve_http
 from gwb.server.stdio_app import run_stdio
 from gwb.single_instance import clear_pid, is_pid_alive, read_pid, stop_process, write_pid
@@ -130,6 +133,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("stop", help="stop the running server")
     p.set_defaults(func=cmd_stop)
+
+    p = sub.add_parser(
+        "stop-writes", help="enable global emergency read-only stop"
+    )
+    p.set_defaults(func=cmd_stop_writes)
+
+    p = sub.add_parser(
+        "resume-writes", help="disable global emergency read-only stop"
+    )
+    p.set_defaults(func=cmd_resume_writes)
 
     p = sub.add_parser("serve", help="start the MCP server (local or tunneled)")
     p.add_argument("--port", type=int, metavar="N")
@@ -286,25 +299,27 @@ def cmd_workspace(args) -> int:
     raw = str(args.dir)
     if action == "add":
         target = Path(raw).expanduser().resolve()
-        if not target.is_dir():
-            print(f"Error: directory does not exist: {target}", file=sys.stderr)
+        try:
+            resolved = validate_workspace_root(str(target), config_dir())
+        except ValueError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
             return 1
-        resolved = str(target)
-        existing = {os.path.normcase(os.path.realpath(r)) for r in cfg.workspace}
+        existing = {os.path.normcase(resolve_real(r)) for r in cfg.workspace}
         roots = list(cfg.workspace)
         if os.path.normcase(resolved) not in existing:
             roots.append(resolved)
         updated = parse_config({**cfg.to_json(), "workspace": roots})
         save_config(updated)
+        print(f"Added workspace root: {resolved}")
         for root in updated.workspace:
             print(root)
         return 0
     if action == "remove":
-        target_norm = os.path.normcase(os.path.realpath(str(Path(raw).expanduser())))
+        target_norm = os.path.normcase(resolve_real(str(Path(raw).expanduser())))
         filtered = [
             r
             for r in cfg.workspace
-            if r != raw and os.path.normcase(os.path.realpath(r)) != target_norm
+            if r != raw and os.path.normcase(resolve_real(r)) != target_norm
         ]
         if len(filtered) == len(cfg.workspace):
             print(f"Error: workspace not found: {raw}", file=sys.stderr)
@@ -318,6 +333,38 @@ def cmd_workspace(args) -> int:
             print(root)
         return 0
     return 1
+
+
+def _set_emergency_readonly(active: bool) -> int:
+    try:
+        cfg = load_config() or Config()
+    except ConfigError as e:
+        print(f"ConfigError: {e}")
+        return 1
+    cfg.emergency_readonly = active
+    save_config(cfg)
+    msg = (
+        "Emergency read-only stop enabled (all writes and commands blocked)."
+        if active
+        else "Emergency read-only stop disabled (writes and commands resumed)."
+    )
+    notify_message(
+        "gwb: Emergency stop" if active else "gwb: Resumed",
+        msg,
+        f"http://127.0.0.1:{cfg.listen_port}/web",
+    )
+    print(msg)
+    return 0
+
+
+def cmd_stop_writes(args) -> int:
+    """Enable global emergency read-only stop (B-08)."""
+    return _set_emergency_readonly(True)
+
+
+def cmd_resume_writes(args) -> int:
+    """Disable global emergency read-only stop (B-08)."""
+    return _set_emergency_readonly(False)
 
 
 def cmd_doctor(args) -> int:
@@ -354,6 +401,7 @@ def cmd_url(args) -> int:
         print_lang(missing)
         return 1
     print(url)
+    print(f"Readonly: {url.rstrip('/')}/readonly")
     return 0
 
 

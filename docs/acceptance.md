@@ -87,8 +87,9 @@
   闲置清理。
 - **长路径**：exe manifest 已声明 `longPathAware`，但系统策略
   `LongPathsEnabled` 关闭时仍可能失败。
-- **文本按 UTF-8 处理**：读取时带 BOM 自动去除；非 UTF-8 文本（如 GBK）按
-  二进制拒绝读取/编辑。
+- **文本按 UTF-8 处理，Office/PDF 支持只读抽取**：读取文本时自动去除 BOM；非 UTF-8
+  文本（如 GBK）按二进制拒绝读取/编辑；`.docx`/`.xlsx`/`.pptx`（标准库零依赖）与
+  `.pdf`（`pypdf` 纯 Python 单一依赖）支持只读文本抽取，加密 PDF 或损坏压缩包报错拒绝。
 - **读文件单次最多 800 行 / 45 KB**；`run_command` 输出上限 10 KB（10240 字节，
   超出截断并标注）。
 - **Windows `taskkill /T` 是强杀**：进程没有机会清理临时文件；MSYS fork/exec
@@ -100,6 +101,13 @@
 - **`--no-tunnel` 在 tailscale 模式下跳过残留 funnel 清理**：指向死端口的
   stale funnel 会保留到下次正常 `serve` 或手动 `tailscale funnel off`。
 - **未签名 exe**：首次运行触发 SmartScreen 警告，需「更多信息 → 仍要运行」。
+- **TUI 文件夹选择器证据**：`src/gwb/tui/wizard.py` 中的 `FolderPickerScreen`
+  基于 Textual `DirectoryTree` 实现，供向导选择工作区目录。
+- **只读端点 `/mcp/readonly` 与会话围栏边界**：`/mcp/readonly` 仅注册只读工具并
+  通过 `server:read` scope 隔离；`write_fence` / `full_jail` 围栏约束文件工具及
+  `run_command` 的初始 `cwd`，命令内部显式跨目录路径仍由三套 shell 命令守卫处理。
+  全局急停（`emergencyReadonly` / `/web/emergency` / `gwb stop-writes`）状态落盘，
+  重启后保持直到手动解除。
 - **exe 冒烟覆盖** help / init / doctor / stdio / Code Mode / serve / status
   七步；TUI 真实终端与真实隧道需手工验收（本文件「待实测」条目）。
 - **审计记录保留 200 条**，更早的活动被淘汰。

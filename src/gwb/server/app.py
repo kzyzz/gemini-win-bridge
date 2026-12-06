@@ -386,7 +386,9 @@ TOOLS: list[dict[str, Any]] = [
         "name": "read_files",
         "description": (
             "Read up to 20 files in one call (respecting the workspace "
-            "whitelist and sensitive-path blacklist, capped at 90 KB total)."
+            "whitelist and sensitive-path blacklist, capped at 90 KB total). "
+            "Small images are inlined as image content (labeled by filename "
+            "when multiple images are returned)."
         ),
         "input_schema": {
             "type": "object",
@@ -421,8 +423,79 @@ TOOLS: list[dict[str, Any]] = [
                     "type": "integer",
                     "description": "Maximum entries to return (10-500, default 200).",
                 },
+                "IncludeOutline": {
+                    "type": "boolean",
+                    "description": "Include symbol outline for top-level source files (default false).",
+                },
             },
             "required": ["Path"],
+        },
+    },
+    {
+        "name": "code_outline",
+        "description": (
+            "Return class, function, and method signatures with line numbers "
+            "for a file or directory (200 symbols/file, 45 KB cap). Uses Python "
+            "AST for .py and conservative line rules for JS/TS (JS/TS results "
+            "are approximate)."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Path": {
+                    "type": "string",
+                    "description": "Absolute Windows path to a source file or directory.",
+                },
+            },
+            "required": ["Path"],
+        },
+    },
+    {
+        "name": "apply_patch",
+        "description": (
+            "Atomically apply contextual patches across one or more files. "
+            "Matches exact text first, then ignores trailing whitespace; "
+            "aborts the entire batch if any anchor is missing or ambiguous."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Patches": {
+                    "type": "array",
+                    "description": "List of patch hunks to apply atomically.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "Path": {
+                                "type": "string",
+                                "description": "Absolute Windows path of the file.",
+                            },
+                            "Target": {
+                                "type": "string",
+                                "description": "Exact lines to replace.",
+                            },
+                            "Replacement": {
+                                "type": "string",
+                                "description": "Replacement lines.",
+                            },
+                            "ContextBefore": {
+                                "type": "string",
+                                "description": "Optional anchor lines immediately before Target (up to 3 lines).",
+                            },
+                            "ContextAfter": {
+                                "type": "string",
+                                "description": "Optional anchor lines immediately after Target (up to 3 lines).",
+                            },
+                        },
+                        "required": ["Path", "Target", "Replacement"],
+                    },
+                },
+                "Confirm": {
+                    "type": "boolean",
+                    "description": "Retry with true after owner approval in review mode.",
+                },
+            },
+            "required": ["Patches"],
         },
     },
 ]
@@ -443,6 +516,9 @@ INSTRUCTIONS: dict[str, str] = {
         "read_file inside one snippet to save round-trips.\n"
         "- For a single targeted lookup, use list_dir, grep_search, find_by_name "
         "or read_file directly; read a file before editing it.\n"
+        "- During multi-turn design, review, or planning discussions, stay "
+        "grounded in the codebase by calling read-only tools (read_files, "
+        "grep_search) to verify relevant files before advancing options.\n"
         "- Run tests, builds and git through run_command; its toolSummary "
         "argument is one short sentence saying what the command is for.\n"
         "\n"
@@ -475,6 +551,8 @@ INSTRUCTIONS: dict[str, str] = {
         "批量调用 tools.list_dir、tools.find_by_name、tools.grep_search、"
         "tools.read_file 并汇总返回，避免多次往返触发单轮调用上限。\n"
         "- 仅需单次定位或读取单个文件时，再直接调用对应工具；编辑前先读文件。\n"
+        "- 进行多轮设计、评审或方案探讨时，结合 read_files、grep_search 等只读工具"
+        "核对实际文件后再给出或推进下一项建议。\n"
         "- 测试、构建与 git 一律通过 run_command 执行；toolSummary 参数用"
         "一句话说明该命令的用途。\n"
         "\n"
@@ -511,6 +589,13 @@ _TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     "poll_execution": _READ_ONLY,
     "read_files": _READ_ONLY,
     "project_summary": _READ_ONLY,
+    "code_outline": _READ_ONLY,
+    "apply_patch": ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=False,
+        open_world_hint=False,
+    ),
     "write_file": ToolAnnotations(
         read_only_hint=False,
         destructive_hint=True,
@@ -550,8 +635,22 @@ _TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
 }
 
 
-def tool_defs() -> list[Tool]:
-    """The 12 tools as SDK ``Tool`` objects, schemas sanitized for Gemini."""
+READONLY_TOOLS: frozenset[str] = frozenset(
+    {
+        "read_file",
+        "read_files",
+        "list_dir",
+        "project_summary",
+        "code_outline",
+        "grep_search",
+        "find_by_name",
+        "server_info",
+    }
+)
+
+
+def tool_defs(allowed: frozenset[str] | None = None) -> list[Tool]:
+    """The tools as SDK ``Tool`` objects, schemas sanitized for Gemini."""
     return [
         Tool(
             name=tool["name"],
@@ -560,12 +659,13 @@ def tool_defs() -> list[Tool]:
             annotations=_TOOL_ANNOTATIONS.get(tool["name"]),
         )
         for tool in TOOLS
+        if allowed is None or tool["name"] in allowed
     ]
 
 
-async def list_tools() -> ListToolsResult:
+async def list_tools(allowed: frozenset[str] | None = None) -> ListToolsResult:
     """The ``tools/list`` result."""
-    return ListToolsResult(tools=tool_defs())
+    return ListToolsResult(tools=tool_defs(allowed))
 
 
 def instructions_for(ctx: AppContext) -> str:
@@ -616,25 +716,26 @@ async def call_tool(
     return CallToolResult(content=content, is_error=err)
 
 
-def build_server(ctx: AppContext) -> tuple[Server, Dispatcher]:
+def build_server(
+    ctx: AppContext, *, readonly: bool = False
+) -> tuple[Server, Dispatcher]:
     """Assemble the low-level MCP server and its dispatcher.
 
-    The handler table is ``HANDLERS`` (file, search, command and info
-    tools — Task 19 already merged command_tools into it) plus the Code
-    Mode handlers.  The merge happens here rather than in
-    ``dispatcher.py`` on purpose: codemode_tools pulls in the manager,
-    which imports the dispatcher, so merging it there would be a cycle.
-    The dispatcher is also the bridge every Code Mode tool call goes
-    through, so an :class:`~gwb.codemode.manager.ExecutionManager`
-    around it is attached to the context here.
+    When *readonly* is True, only :data:`READONLY_TOOLS` are registered
+    and exposed (for ``/mcp/readonly``).
     """
-    dispatcher = Dispatcher(ctx, {**HANDLERS, **codemode_tools.handlers()})
-    ctx.executions = ExecutionManager(dispatcher)
+    if readonly:
+        handlers = {k: v for k, v in HANDLERS.items() if k in READONLY_TOOLS}
+        dispatcher = Dispatcher(ctx, handlers, readonly=True)
+    else:
+        dispatcher = Dispatcher(ctx, {**HANDLERS, **codemode_tools.handlers()})
+        ctx.executions = ExecutionManager(dispatcher)
+    allowed = READONLY_TOOLS if readonly else None
     server = Server(
         SERVER_NAME,
         version=version(),
         instructions=instructions_for(ctx),
-        on_list_tools=lambda rc, params: list_tools(),
+        on_list_tools=lambda rc, params: list_tools(allowed),
         on_call_tool=lambda rc, params: call_tool(
             dispatcher,
             params.name,

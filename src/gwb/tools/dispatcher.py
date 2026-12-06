@@ -25,7 +25,13 @@ from gwb.constants import AUDIT_SUMMARY_CHARS
 from gwb.context import AppContext
 from gwb.files.paths import PathError
 from gwb.i18n import t
-from gwb.runtime.session import bind_session, current_session_id, reset_session
+from gwb.runtime.session import (
+    bind_readonly,
+    bind_session,
+    current_session_id,
+    reset_readonly,
+    reset_session,
+)
 
 #: What a tool handler looks like: async, receives the app context and
 #: the call's arguments, and returns a list of content blocks.
@@ -119,9 +125,12 @@ def summarize(blocks: list[dict]) -> list[dict]:
 class Dispatcher:
     """Routes tool calls to handlers with auditing and error handling."""
 
-    def __init__(self, ctx: AppContext, handlers: dict[str, Handler]) -> None:
+    def __init__(
+        self, ctx: AppContext, handlers: dict[str, Handler], *, readonly: bool = False
+    ) -> None:
         self._ctx = ctx
         self._handlers = handlers
+        self._readonly = readonly
 
     def tool_names(self) -> list[str]:
         """The registered tool names, in registration order."""
@@ -140,6 +149,7 @@ class Dispatcher:
         """
         call_args = args if args is not None else {}
         token = bind_session(session_id) if session_id else None
+        ro_token = bind_readonly(True) if self._readonly else None
         try:
             handler = self._handlers.get(name)
             if handler is None:
@@ -161,6 +171,8 @@ class Dispatcher:
             self._record(name, call_args, blocks, ok=True)
             return blocks, False
         finally:
+            if ro_token is not None:
+                reset_readonly(ro_token)
             if token is not None:
                 reset_session(token)
 

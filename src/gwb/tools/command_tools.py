@@ -157,6 +157,8 @@ def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | 
     - ``review``: every command requires ``/web`` approval.
     """
     mode = _check_turbo_expiry(ctx)
+    if getattr(ctx.config, "emergency_readonly", False):
+        return "Emergency read-only stop is active; all command executions are disabled."
     verdict = check_command(command, ctx.config.shell)
     if mode == "turbo" and ctx.dangerous_ok:
         if not verdict.allowed:
@@ -196,11 +198,19 @@ def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | 
 
 
 def _cwd(ctx: AppContext) -> str:
-    """The first workspace root that exists on this machine.
+    """Working directory for spawned commands.
 
-    The command tools refuse to spawn anything when every configured
-    root is gone — a phantom working directory would only mislead.
+    Under ``write_fence`` or ``full_jail``, uses the session's
+    ``bound_root`` when it exists; otherwise picks the first workspace
+    root that exists on this machine.
     """
+    session = ctx.session()
+    if (
+        session.confinement in ("write_fence", "full_jail")
+        and session.bound_root
+        and os.path.isdir(session.bound_root)
+    ):
+        return session.bound_root
     for root in ctx.config.workspace:
         if os.path.isdir(root):
             return root

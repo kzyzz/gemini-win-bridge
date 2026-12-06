@@ -123,6 +123,8 @@ gwb config set shell=powershell
 | `publicBaseUrl` | 空 | `connect=public` 时必填，必须 `https://` |
 | `shell` | `git-bash` | `run_command` 使用的 shell：`git-bash` / `powershell` / `cmd` |
 | `permissionMode` | `default` | 命令审批模式：`review` / `default` / `auto` / `turbo` |
+| `sessionClaims` | `strict` | 跨会话写认领检查：`strict` / `off`（每次请求换 session ID 的客户端可设为 `off`） |
+| `emergencyReadonly` | `false` | 全局只读急停开关（`true` 时拒绝一切写入与命令执行） |
 | `language` | 自动 | 界面语言：`en` / `zh` |
 | `holdMs` | `45000` | `manage_task` 等待运行中任务的时长（500–55000） |
 
@@ -142,6 +144,8 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 | `gwb url` | 打印当前模式对应的 MCP 地址 |
 | `gwb status` | 报告运行中的服务（pid、端口、地址） |
 | `gwb stop` | 停止运行中的服务及其进程树 |
+| `gwb stop-writes` | 开启全局只读急停 |
+| `gwb resume-writes` | 解除全局只读急停 |
 | `gwb config show\|path\|set 键=值` | 查看或修改 `config.json` |
 | `gwb workspace list\|add\|remove <目录>` | 管理工作区白名单根目录（支持 `.`） |
 | `gwb serve [--port N] [--no-tunnel]` | 启动 MCP 服务（本地或隧道） |
@@ -151,12 +155,14 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 
 | 工具 | 一句话说明 |
 |------|------------|
-| `read_file` | 读取文本或二进制文件片段（单次最多 800 行 / 45 KB；图片内联） |
+| `read_file` | 读取文本、Office（`.docx`/`.xlsx`/`.pptx`）、PDF（`.pdf`）或图片文件（单次最多 800 行 / 45 KB；图片内联） |
 | `write_file` | 新建、覆盖（原子写）或追加文件 |
 | `edit_file` | 精确匹配替换，保留原换行风格与 BOM |
+| `apply_patch` | 跨单/多文件原子上下文补丁（落盘前生成写前快照） |
 | `list_dir` | 列出单个目录（最多 500 项） |
-| `read_files` | 单次批量读取最多 20 个文件（总上限 90 KB） |
-| `project_summary` | 单次返回精简目录树与 Git 状态概览 |
+| `read_files` | 单次批量读取最多 20 个文件（总上限 90 KB；小图片内联） |
+| `code_outline` | 返回文件或目录的类/函数/方法签名与行号（Python AST，JS/TS 为近似提取） |
+| `project_summary` | 单次返回精简目录树、Git 状态与可选根目录符号大纲 |
 | `grep_search` | 文本或正则搜索（最多 100 个命中） |
 | `find_by_name` | 文件名通配搜索（最多 100 个命中） |
 | `run_command` | 运行 shell 命令：等待窗口、后台任务与输入 |
@@ -186,6 +192,18 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 **持久化路径隔离。** 工作区内的 `.git/hooks` 与 `.git/config` 禁止通过文件工具写入
 （读取仍放行）；命令若写入持久化位置（`.git/hooks`、`.git/config`、shell profile、
 Startup 目录、`schtasks /create`、注册表 `Run`/`RunOnce`）须走逐条审批。
+
+**只读端点（`/mcp/readonly`）。** 同一服务进程挂载 `/mcp/readonly`，仅注册只读工具
+（`read_file`、`read_files`、`list_dir`、`project_summary`、`code_outline`、`grep_search`、
+`find_by_name`、`server_info`）。为只读端点签发的 OAuth token 仅带 `server:read`
+scope，访问 `/mcp` 会被拒绝；全功能 token（`gemini-win-bridge`）可向下兼容访问
+`/mcp/readonly`。在 Gemini Web 中可将其注册为独立的只读连接器。
+
+**会话目录围栏与全局急停。** 可在 `/web` 会话列表将单个会话设为 `open`（默认）、
+`write_fence`（写与 `run_command` 工作目录限定在绑定根内，命令内路径仍由命令守卫
+处理）或 `full_jail`（读写均限定在绑定根内）。`/web` 顶部「急停」按钮及
+`gwb stop-writes` / `gwb resume-writes` 可立即拒绝所有会话（含 `turbo`/`auto`）
+的写文件与命令执行，状态落盘并在重启后保持，直到手动解除。
 
 **危险命令。** 按配置的 shell 解析命令行并匹配规则表：递归删除（`rm -rf`、
 `Remove-Item -Recurse`、`del /s /q` 及 PowerShell 别名 `ri`/`rm`/`rd`/`del`/

@@ -8,15 +8,20 @@ every signature.
 
 from __future__ import annotations
 
+import os
 import time
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Callable
 
 from gwb.commands.tasks import TaskRegistry
+from gwb.files.paths import resolve_real
 from gwb.runtime.claims import Claims
 
+CONFINEMENT_MODES = ("open", "write_fence", "full_jail")
+
 _session_id: ContextVar[str] = ContextVar("gwb_session_id", default="stateless")
+_readonly_endpoint: ContextVar[bool] = ContextVar("gwb_readonly_endpoint", default=False)
 
 
 def current_session_id() -> str:
@@ -34,14 +39,38 @@ def reset_session(tok: Token) -> None:
     _session_id.reset(tok)
 
 
+def is_readonly_endpoint() -> bool:
+    """True when the current tool call entered through ``/mcp/readonly``."""
+    return _readonly_endpoint.get()
+
+
+def bind_readonly(flag: bool) -> Token:
+    """Bind the readonly-endpoint flag to the current context."""
+    return _readonly_endpoint.set(flag)
+
+
+def reset_readonly(tok: Token) -> None:
+    """Restore the previous readonly-endpoint binding."""
+    _readonly_endpoint.reset(tok)
+
+
 @dataclass
 class Session:
-    """Per-session state: claims, activity time and task registry."""
+    """Per-session state: claims, activity time, confinement and task registry."""
 
     id: str
     claims: Claims = field(default_factory=Claims)
     last_active: float = field(default_factory=time.time)
     tasks: TaskRegistry = field(default_factory=TaskRegistry)
+    confinement: str = "open"
+    bound_root: str | None = None
+
+    def bind_root(self, path: str) -> str:
+        """Bind *path*'s directory as ``bound_root`` on first access."""
+        if self.bound_root is None:
+            real = resolve_real(path)
+            self.bound_root = real if os.path.isdir(real) else os.path.dirname(real)
+        return self.bound_root
 
 
 class SessionStore:

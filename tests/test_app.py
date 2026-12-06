@@ -37,6 +37,8 @@ TOOL_NAMES = {
     "server_info",
     "read_files",
     "project_summary",
+    "code_outline",
+    "apply_patch",
 }
 
 
@@ -70,7 +72,7 @@ def built(ctx):
 async def test_list_tools_returns_the_twelve_tools(built):
     _, dispatcher = built
     tools = (await list_tools()).tools
-    assert len(tools) == 14
+    assert len(tools) == 16
     assert {t.name for t in tools} == TOOL_NAMES
     assert dispatcher.tool_names()  # handlers registered
     by_name = {t.name: t for t in tools}

@@ -33,7 +33,9 @@ EXPECTED: dict[str, tuple[list[str], list[str]]] = {
     "cancel_execution": (["execution_id"], ["execution_id"]),
     "server_info": ([], []),
     "read_files": (["Paths"], ["Paths"]),
-    "project_summary": (["Path", "MaxDepth", "MaxEntries"], ["Path"]),
+    "project_summary": (["Path", "MaxDepth", "MaxEntries", "IncludeOutline"], ["Path"]),
+    "code_outline": (["Path"], ["Path"]),
+    "apply_patch": (["Patches", "Confirm"], ["Patches"]),
 }
 
 

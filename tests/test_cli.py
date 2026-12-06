@@ -180,7 +180,11 @@ def test_url_local(cfg_dir, no_tty, capsys):
     assert main(_init_config()) == 0
     capsys.readouterr()
     assert main(["url"]) == 0
-    assert capsys.readouterr().out.strip() == "http://127.0.0.1:7676/mcp"
+    out = capsys.readouterr().out.strip().splitlines()
+    assert out == [
+        "http://127.0.0.1:7676/mcp",
+        "Readonly: http://127.0.0.1:7676/mcp/readonly",
+    ]
 
 
 def test_url_public(cfg_dir, no_tty, capsys):
@@ -188,7 +192,11 @@ def test_url_public(cfg_dir, no_tty, capsys):
     assert main(["config", "set", "connect=public"]) == 0
     capsys.readouterr()
     assert main(["url"]) == 0
-    assert capsys.readouterr().out.strip() == "https://x.example/mcp"
+    out = capsys.readouterr().out.strip().splitlines()
+    assert out == [
+        "https://x.example/mcp",
+        "Readonly: https://x.example/mcp/readonly",
+    ]
 
 
 def test_url_cloudflare_without_pid_file(cfg_dir, no_tty, capsys):
@@ -285,12 +293,13 @@ def test_workspace_cli_list_add_remove(cfg_dir, tmp_path, capsys, monkeypatch):
     assert main(["workspace", "add", "."]) == 0
     out = capsys.readouterr().out
     assert str(ws1.resolve()) in out
-    assert str(ws2.resolve()) in out
+    from gwb.files.paths import resolve_real
+    assert resolve_real(str(ws2)) in out
 
     assert main(["workspace", "remove", str(ws1)]) == 0
     out = capsys.readouterr().out
     assert str(ws1.resolve()) not in out
-    assert str(ws2.resolve()) in out
+    assert resolve_real(str(ws2)) in out
 
     # Cannot remove the last remaining workspace root.
     assert main(["workspace", "remove", str(ws2)]) == 1

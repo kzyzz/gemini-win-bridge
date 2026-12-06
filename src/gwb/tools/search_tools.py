@@ -7,6 +7,7 @@ import re
 from gwb.context import AppContext
 from gwb.files import search
 from gwb.tools.dispatcher import Handler, ToolError, opt_bool, req, text
+from gwb.tools.file_tools import check_confinement
 
 
 async def _grep_search(ctx: AppContext, args: dict) -> list[dict]:
@@ -15,6 +16,7 @@ async def _grep_search(ctx: AppContext, args: dict) -> list[dict]:
     case_insensitive = opt_bool(args, "CaseInsensitive", False)
     is_regex = opt_bool(args, "IsRegex", False)
     real = ctx.guard.resolve_read(path)
+    check_confinement(ctx, real, write=False)
     if not query:
         raise ToolError("Query is required")
     if is_regex:
@@ -32,6 +34,7 @@ async def _find_by_name(ctx: AppContext, args: dict) -> list[dict]:
     path = req(args, "Path")
     pattern = req(args, "Pattern")
     real = ctx.guard.resolve_read(path)
+    check_confinement(ctx, real, write=False)
     if not pattern:
         raise ToolError("Pattern is required")
     out = search.find_by_name(ctx.guard, real, pattern)
