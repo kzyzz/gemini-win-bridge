@@ -15,8 +15,9 @@ import os
 import subprocess
 from datetime import datetime
 
+from gwb.config import config_dir
 from gwb.context import AppContext
-from gwb.files import edit, outline, patch, read, search, write
+from gwb.files import edit, memory, outline, patch, read, search, write
 from gwb.files.history import record_snapshot
 from gwb.files.paths import is_within
 from gwb.i18n import t
@@ -313,6 +314,12 @@ async def _project_summary(ctx: AppContext, args: dict) -> list[dict]:
     max_depth = max(1, min(4, opt_int(args, "MaxDepth", 2) or 2))
     max_entries = max(10, min(500, opt_int(args, "MaxEntries", 200) or 200))
     include_outline = opt_bool(args, "IncludeOutline", False)
+    if "IncludeMemory" in args:
+        include_memory = opt_bool(args, "IncludeMemory", True)
+    elif "include_memory" in args:
+        include_memory = opt_bool(args, "include_memory", True)
+    else:
+        include_memory = True
     real = ctx.guard.resolve_read(path)
     check_confinement(ctx, real, write=False)
     if not os.path.isdir(real):
@@ -381,7 +388,77 @@ async def _project_summary(ctx: AppContext, args: dict) -> list[dict]:
                 except Exception:
                     continue
         summary["outline"] = root_outlines
+    if include_memory:
+        ws_root = ctx.guard.workspace_for(real) or real
+        mem_info = memory.read_memory(config_dir(), ws_root)
+        summary["memory"] = {
+            "exists": mem_info["exists"],
+            "workspace": mem_info["workspace"],
+            "last_updated": mem_info["last_updated"],
+            "next_step": mem_info["next_step"],
+        }
     return [text(json.dumps(summary, ensure_ascii=False, indent=2))]
+
+
+def _resolve_memory_workspace(ctx: AppContext, args: dict) -> tuple[str, str]:
+    """Return ``(workspace_root, source)`` for memory tools."""
+    raw = args.get("Workspace") or args.get("workspace")
+    if isinstance(raw, str) and raw.strip():
+        real = ctx.guard.resolve_read(raw.strip())
+        ws = ctx.guard.workspace_for(real)
+        if ws is None:
+            raise ToolError(f"Workspace is outside allowed roots: {raw}")
+        ctx.sessions.record_workspace_activity(ws)
+        return ws, "explicit"
+    session = ctx.session()
+    if session.bound_root:
+        ws = ctx.guard.workspace_for(session.bound_root)
+        if ws is not None:
+            return ws, "session_bound_root"
+    roots = ctx.guard.roots
+    if len(roots) == 1:
+        return roots[0], "single_workspace"
+    if ctx.sessions.last_active_workspace and ctx.sessions.last_active_workspace in roots:
+        return ctx.sessions.last_active_workspace, "last_active_workspace"
+    if roots:
+        return roots[0], "default_first_workspace"
+    raise ToolError("No workspace roots configured")
+
+
+async def _memory_read(ctx: AppContext, args: dict) -> list[dict]:
+    ws, source = _resolve_memory_workspace(ctx, args)
+    info = memory.read_memory(config_dir(), ws)
+    info["resolved_by"] = source
+    return [text(json.dumps(info, ensure_ascii=False, indent=2))]
+
+
+async def _memory_update(ctx: AppContext, args: dict) -> list[dict]:
+    if getattr(ctx.config, "emergency_readonly", False):
+        raise ToolError("Emergency read-only stop is active; all writes are disabled.")
+    ws, source = _resolve_memory_workspace(ctx, args)
+    section = args.get("Section") if "Section" in args else args.get("section")
+    content = args.get("Content") if "Content" in args else args.get("content")
+    if not isinstance(section, str) or not section.strip():
+        raise ToolError("Section is required")
+    if not isinstance(content, str):
+        raise ToolError("Content is required")
+    changed = args.get("ChangedFiles") if "ChangedFiles" in args else args.get("changed_files")
+    if changed is not None and (
+        not isinstance(changed, list) or not all(isinstance(x, str) for x in changed)
+    ):
+        raise ToolError("ChangedFiles must be a list of strings")
+    sid = current_session_id()
+    res = memory.update_memory(
+        config_dir(),
+        ws,
+        section,
+        content,
+        changed_files=changed,
+        before_write=lambda p: record_snapshot(p, sid, "memory_update"),
+    )
+    ctx.sessions.record_workspace_activity(ws)
+    res["resolved_by"] = source
+    return [text(json.dumps(res, ensure_ascii=False, indent=2))]
 
 
 def handlers() -> dict[str, Handler]:
@@ -395,4 +472,6 @@ def handlers() -> dict[str, Handler]:
         "read_files": _read_files,
         "code_outline": _code_outline,
         "project_summary": _project_summary,
+        "memory_read": _memory_read,
+        "memory_update": _memory_update,
     }

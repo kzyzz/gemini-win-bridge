@@ -319,6 +319,8 @@ def test_tool_names_follow_registration_order(ctx):
         "read_files",
         "code_outline",
         "project_summary",
+        "memory_read",
+        "memory_update",
         "grep_search",
         "find_by_name",
         "run_command",

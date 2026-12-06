@@ -214,6 +214,20 @@ the original bytes are saved under `<config_dir>/history/<session>/` (up to
 restored one step at a time from `/web`. Shell deletions via `run_command`
 are not snapshotted.
 
+## How Cross-Turn Continuation Works
+
+**Workspace memory & how cross-turn continuation works.** Progress is stored
+locally per workspace root at `<config>/workspace-memory/<sha256[:16]>/memory.md`
+(never inside your git repository). `memory_read` reads the fixed-section
+Markdown progress (`目标`, `已定决策`, `已改文件`, `下一步`, `未决问题`), and
+`memory_update` atomically replaces one section with a 32 KB limit and
+pre-write snapshots while rejecting passwords, tokens, private keys, or
+connection strings. Even if you start a brand-new conversation or rotate
+sessions, the model reads the workspace memory and continues from the last
+recorded state. *(Note: this fixes server-side claim/state loss across
+session rotations; server changes cannot prevent Gemini Web from failing to
+invoke the connector on a given turn.)*
+
 **Persistence-path isolation.** File writes to `.git/hooks` and `.git/config`
 are blocked even inside a workspace root (reads remain allowed). Commands
 targeting persistence locations (`.git/hooks`, `.git/config`, shell profiles,
@@ -222,7 +236,8 @@ per-command `/web` approval.
 
 **Read-only endpoint (`/mcp/readonly`).** A second Streamable HTTP endpoint
 at `/mcp/readonly` exposes only read-only tools (`read_file`, `read_files`,
-`list_dir`, `project_summary`, `code_outline`, `grep_search`, `find_by_name`, `server_info`).
+`list_dir`, `project_summary`, `code_outline`, `memory_read`, `grep_search`,
+`find_by_name`, `server_info`).
 OAuth tokens issued for `/mcp/readonly` carry scope `server:read` and are
 rejected on `/mcp`, while full-access tokens (`gemini-win-bridge`) work on both.
 In Gemini Web, register `/mcp` and `/mcp/readonly` as separate connectors

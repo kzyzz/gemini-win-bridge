@@ -36,6 +36,7 @@ from gwb.constants import (
     APP_NAME,
     FIND_MAX_HITS,
     GREP_MAX_HITS,
+    INSTRUCTIONS_VERSION,
     LIST_DIR_MAX,
     PACKAGE,
     WAIT_MS_MAX,
@@ -405,8 +406,10 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "project_summary",
         "description": (
-            "Return a compact directory tree (up to MaxDepth) and git status "
-            "for a workspace directory in a single call."
+            "Return a compact directory tree (up to MaxDepth), git status, and "
+            "workspace memory summary (when IncludeMemory=true) in a single call. "
+            "If the user says 'continue' and progress is unclear, call memory_read "
+            "first and then project_summary before editing files."
         ),
         "input_schema": {
             "type": "object",
@@ -426,6 +429,10 @@ TOOLS: list[dict[str, Any]] = [
                 "IncludeOutline": {
                     "type": "boolean",
                     "description": "Include symbol outline for top-level source files (default false).",
+                },
+                "IncludeMemory": {
+                    "type": "boolean",
+                    "description": "Include workspace memory last_updated and next_step summary (default true).",
                 },
             },
             "required": ["Path"],
@@ -498,6 +505,58 @@ TOOLS: list[dict[str, Any]] = [
             "required": ["Patches"],
         },
     },
+    {
+        "name": "memory_read",
+        "description": (
+            "Read the persistent progress memory (目标, 已定决策, 已改文件, 下一步, 未决问题) "
+            "for a workspace. Always call memory_read first before starting work in a workspace "
+            "or when continuing an earlier task; if non-empty, rely on its goals, decisions, "
+            "and next step without re-asking the user."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Workspace": {
+                    "type": "string",
+                    "description": "Optional workspace root path (defaults to current/active workspace).",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "name": "memory_update",
+        "description": (
+            "Atomically replace one fixed section ('目标', '已定决策', '已改文件', '下一步', '未决问题') "
+            "of the workspace's persistent progress memory (32 KB max, no credentials/secrets). "
+            "Call memory_update after meaningful decisions, file edits, or conclusions, and before "
+            "ending a turn ensure '下一步' states the concrete next action. If memory conflicts with "
+            "actual files, trust the files and fix memory with memory_update."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "Workspace": {
+                    "type": "string",
+                    "description": "Optional workspace root path (defaults to current/active workspace).",
+                },
+                "Section": {
+                    "type": "string",
+                    "description": "Fixed section title: 目标, 已定决策, 已改文件, 下一步, or 未决问题.",
+                },
+                "Content": {
+                    "type": "string",
+                    "description": "New Markdown body replacing that section.",
+                },
+                "ChangedFiles": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of file change notes to append to 已改文件.",
+                },
+            },
+            "required": ["Section", "Content"],
+        },
+    },
 ]
 
 # Instructions shown to the model at initialize time.  ``{workspace}`` is
@@ -505,10 +564,23 @@ TOOLS: list[dict[str, Any]] = [
 # workspace roots (one per line) so the model sees the real paths.
 INSTRUCTIONS: dict[str, str] = {
     "en": (
+        f"{INSTRUCTIONS_VERSION}\n"
         "gemini-win-bridge: a Windows-native MCP tool server.\n"
         "\n"
         "Workspace roots (every path you read or write stays inside them):\n"
         "{workspace}\n"
+        "\n"
+        "Cross-Turn Continuation Protocol (applies to every workspace):\n"
+        "1. Before your first tool call in a workspace, call memory_read to read that "
+        "workspace's memory; if non-empty, continue from its 目标 (goals), 已定决策 (decisions), "
+        "and 下一步 (next step) without re-asking the user about already-decided items.\n"
+        "2. After every meaningful step (decision made, file modified, conclusion reached), "
+        "call memory_update to update the corresponding section; before ending your turn, "
+        "ensure the '下一步' section clearly states what to do next.\n"
+        "3. When the user says 'continue' ('继续') and you are unsure of progress, call "
+        "memory_read first and then project_summary; read both before taking action.\n"
+        "4. When memory conflicts with current file contents, treat the files as ground truth "
+        "and correct the memory with memory_update rather than editing files from stale memory.\n"
         "\n"
         "How to work:\n"
         "- Prefer execute (Code Mode) whenever exploring a codebase or reading/"
@@ -529,8 +601,8 @@ INSTRUCTIONS: dict[str, str] = {
         "send_input or kill) using its taskId.\n"
         "\n"
         "Claim rule:\n"
-        "- A path written by one Gemini session must not be written by any "
-        "other session.\n"
+        "- In default workspace mode, write claims are scoped by workspace; "
+        "writes from another workspace to an overlapping claimed path are rejected.\n"
         "\n"
         "Dangerous commands:\n"
         "- A rejected dangerous command needs the owner's approval on the "
@@ -541,10 +613,19 @@ INSTRUCTIONS: dict[str, str] = {
         "operations."
     ),
     "zh": (
+        f"{INSTRUCTIONS_VERSION}\n"
         "gemini-win-bridge：Windows 原生 MCP 工具服务器。\n"
         "\n"
         "工作区根（你的所有读写都必须位于这些路径之内）：\n"
         "{workspace}\n"
+        "\n"
+        "跨轮续作协议(每个工作区都适用):\n"
+        "1. 在一个工作区的第一轮调用工具前,先调 memory_read 读该工作区记忆;若记忆非空,"
+        "以其中的目标、已定决策、下一步为准续作,不要重新向用户追问已定事项。\n"
+        "2. 每完成一个有意义的步骤(作出决策、改动文件、得出结论),调 memory_update 更新"
+        "对应分节;结束本轮回复前,确保“下一步”一节写明了接下来要做什么。\n"
+        "3. 用户说“继续”而你不确定进度时,先 memory_read,再 project_summary,两者都读完才动手。\n"
+        "4. 记忆与当前文件内容冲突时,以文件内容为准,并在 memory_update 中修正记忆,不要按过期记忆改文件。\n"
         "\n"
         "工作方式：\n"
         "- 探索项目或读取/修改多个文件时，优先用一次 execute（Code Mode）在脚本内"
@@ -562,7 +643,7 @@ INSTRUCTIONS: dict[str, str] = {
         "status、send_input 或 kill）按 taskId 跟进。\n"
         "\n"
         "认领规则：\n"
-        "- 一个 Gemini 会话写过的路径，其他会话不得写。\n"
+        "- 默认 workspace 模式下按工作区键控写认领，同一工作区可跨会话续写，跨工作区重叠写入会被拒绝。\n"
         "\n"
         "危险命令：\n"
         "- 被拒绝的危险命令需要 owner 在审批页批准；批准后以 "
@@ -590,6 +671,13 @@ _TOOL_ANNOTATIONS: dict[str, ToolAnnotations] = {
     "read_files": _READ_ONLY,
     "project_summary": _READ_ONLY,
     "code_outline": _READ_ONLY,
+    "memory_read": _READ_ONLY,
+    "memory_update": ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
     "apply_patch": ToolAnnotations(
         read_only_hint=False,
         destructive_hint=False,
@@ -645,6 +733,7 @@ READONLY_TOOLS: frozenset[str] = frozenset(
         "grep_search",
         "find_by_name",
         "server_info",
+        "memory_read",
     }
 )
 
@@ -756,6 +845,7 @@ def build_server(
                 {
                     "clientInfo": client_info,
                     "readonly": readonly,
+                    "instructions_version": INSTRUCTIONS_VERSION,
                 },
                 True,
                 "initialized",

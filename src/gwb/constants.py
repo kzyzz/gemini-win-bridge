@@ -77,6 +77,10 @@ CLAIM_LEASE_S = 24 * 3600
 PARSE_MAX_DEPTH = 4
 BRACE_MAX = 64
 
+# --- Workspace memory & instructions ---------------------------------------
+MEMORY_MAX_BYTES = 32 * 1024
+INSTRUCTIONS_VERSION = "gwb-instructions v2"
+
 # --- Traversal and shells --------------------------------------------------
 SKIP_DIRS = frozenset({".git", "node_modules", ".venv", "__pycache__", "dist"})
 SHELLS = ("git-bash", "powershell", "cmd")

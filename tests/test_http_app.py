@@ -105,7 +105,7 @@ async def test_instructions_carry_the_absolute_path_rule(client, ws):
 async def test_list_tools_twelve_sanitized_schemas(client):
     async with client() as (session, _, _):
         result = await session.list_tools()
-        assert len(result.tools) == 16
+        assert len(result.tools) == 18
         for tool in result.tools:
             schema = json.dumps(tool.input_schema)
             assert '"title"' not in schema

@@ -164,7 +164,9 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 | `list_dir` | 列出单个目录（最多 500 项） |
 | `read_files` | 单次批量读取最多 20 个文件（总上限 90 KB；小图片内联） |
 | `code_outline` | 返回文件或目录的类/函数/方法签名与行号（Python AST，JS/TS 为近似提取） |
-| `project_summary` | 单次返回精简目录树、Git 状态与可选根目录符号大纲 |
+| `project_summary` | 单次返回精简目录树、Git 状态、可选根目录符号大纲与工作区记忆摘要 |
+| `memory_read` | 读取当前工作区落盘进度记忆（无记忆时返回模板骨架） |
+| `memory_update` | 按固定分节原子更新工作区进度记忆（32 KB 上限，拒绝凭据） |
 | `grep_search` | 文本或正则搜索（最多 100 个命中） |
 | `find_by_name` | 文件名通配搜索（最多 100 个命中） |
 | `run_command` | 运行 shell 命令：等待窗口、后台任务与输入 |
@@ -173,6 +175,13 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 | `poll_execution` | 获取 Code Mode 执行的日志与结果 |
 | `cancel_execution` | 取消运行中的 Code Mode 执行 |
 | `server_info` | 报告服务版本、公网地址与工作区根目录 |
+
+## 跨轮续作是怎么工作的
+
+- **进度存在本机记忆文件里**：每个工作区根（按规范化路径的 `sha256[:16]` 隔离）在 `<config>/workspace-memory/<工作区根哈希>/memory.md` 维护一份固定分节的 Markdown 进度摘要（`目标`、`已定决策`、`已改文件`、`下一步`、`未决问题`），不写入用户项目目录，不污染 git 状态；单份上限 32 KB，更新前自动留快照。
+- **换对话、重启也能接上**：新对话或 `mcp-session-id` 轮换后，模型按协议先调 `memory_read`（或在 `project_summary` 中读取摘要）即可继续上次进度。将具体项目目录加入白名单（并移除宽泛父目录）即可按项目完全隔离记忆与认领。
+- **记忆里不存密码**：`memory_update` 只存任务进度，会拒绝写入令牌、密码、私钥或连接串等疑似凭据内容。
+- **边界说明**：以上机制解决了服务端跨 session ID 轮换与记忆续作问题；如果发生“第一层问题”（Gemini Web 某一轮未向服务端发出工具调用），服务端无法代为触发，请按断连恢复操作单重连后读记忆续作。
 
 ## 安全模型
 
@@ -196,8 +205,8 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 Startup 目录、`schtasks /create`、注册表 `Run`/`RunOnce`）须走逐条审批。
 
 **只读端点（`/mcp/readonly`）。** 同一服务进程挂载 `/mcp/readonly`，仅注册只读工具
-（`read_file`、`read_files`、`list_dir`、`project_summary`、`code_outline`、`grep_search`、
-`find_by_name`、`server_info`）。为只读端点签发的 OAuth token 仅带 `server:read`
+（`read_file`、`read_files`、`list_dir`、`project_summary`、`code_outline`、`memory_read`、
+`grep_search`、`find_by_name`、`server_info`）。为只读端点签发的 OAuth token 仅带 `server:read`
 scope，访问 `/mcp` 会被拒绝；全功能 token（`gemini-win-bridge`）可向下兼容访问
 `/mcp/readonly`。在 Gemini Web 中可将其注册为独立的只读连接器。
 
