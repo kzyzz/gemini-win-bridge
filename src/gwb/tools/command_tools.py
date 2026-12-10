@@ -147,7 +147,9 @@ def _check_turbo_expiry(ctx: AppContext, now: float | None = None) -> str:
     return "turbo"
 
 
-async def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | None:
+async def _authorize(
+    ctx: AppContext, command: str, confirm: bool, sid: str, summary: str = ""
+) -> str | None:
     """The rejection text for *command*, or ``None`` when it may run.
 
     Permission modes:
@@ -201,6 +203,7 @@ async def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> 
     desktop_decision = await request_desktop_approval(
         operation=command,
         reason=f"{category}: {reason}",
+        summary=summary or None,
         workspace=ws,
         audit=ctx.audit,
         sid=sid,
@@ -329,7 +332,7 @@ async def _run_command(ctx: AppContext, args: dict) -> list[dict]:
     is_daemon = opt_bool(args, "IsDaemon", False)
     confirm = opt_bool(args, "Confirm", False)
     sid = ctx.session().id
-    denied = await _authorize(ctx, command, confirm, sid)
+    denied = await _authorize(ctx, command, confirm, sid, summary)
     if denied is not None:
         # An error return, not a normal result: the dispatcher turns
         # this into isError=true so the model reacts to the rejection.

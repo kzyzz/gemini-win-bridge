@@ -303,8 +303,41 @@ def _is_windows_dark_mode() -> bool:
         return False
 
 
+def _format_reason_short(reason: str) -> str:
+    cat, _, detail = reason.partition(":")
+    labels = {
+        "delete": "删除文件/目录",
+        "git": "高危 Git 操作",
+        "dynamic": "脚本或动态命令",
+        "disk": "磁盘底层操作",
+        "power": "电源/重启操作",
+        "persistence": "持久化/自启修改",
+        "parse": "复杂语法命令",
+        "review": "审核模式拦截",
+    }
+    label = labels.get(cat.strip().lower())
+    text = detail.strip() if label else reason.strip()
+    if len(text) > 56:
+        text = text[:53] + "..."
+    return f"{label}（{text}）" if label and text else (label or text)
+
+
+def _format_workspace_short(workspace: str | None) -> str:
+    if not workspace:
+        return "当前工作区"
+    parts = [p for p in workspace.replace("/", "\\").split("\\") if p]
+    if len(workspace) <= 44 or len(parts) <= 2:
+        return workspace
+    return f"{parts[0]}\\...\\{parts[-2]}\\{parts[-1]}"
+
+
 def _show_tk_approval_dialog(
-    *, title: str, workspace: str, operation: str, reason: str
+    *,
+    title: str,
+    summary: str | None = None,
+    workspace: str,
+    operation: str,
+    reason: str,
 ) -> bool | None:
     import ctypes
     import tkinter as tk
@@ -328,6 +361,10 @@ def _show_tk_approval_dialog(
     btn_bg = "#2d3139" if dark else "#eaeef2"
     btn_hover = "#3a3f4b" if dark else "#dce2e8"
 
+    preview_limit = 180
+    is_long = len(operation) > preview_limit or operation.count("\n") > 3
+    short_op = operation[:preview_limit].rstrip() + ("..." if len(operation) > preview_limit else "")
+
     decision: list[bool | None] = [False]
     root = tk.Tk()
     root.title(title)
@@ -336,75 +373,60 @@ def _show_tk_approval_dialog(
     root.attributes("-topmost", True)
 
     font_ui = ("Microsoft YaHei UI", 10)
-    font_title = ("Microsoft YaHei UI", 12, "bold")
+    font_title = ("Microsoft YaHei UI", 11, "bold")
     font_small = ("Microsoft YaHei UI", 9)
     font_code = ("Cascadia Code", 9)
 
-    outer = tk.Frame(root, bg=bg, padx=18, pady=16)
+    outer = tk.Frame(root, bg=bg, padx=16, pady=14)
     outer.pack(fill="both", expand=True)
 
     tk.Label(
         outer,
-        text="需要你确认本机操作",
+        text=summary or "需要确认以下操作",
         font=font_title,
         bg=bg,
         fg=fg,
         anchor="w",
-    ).pack(fill="x", pady=(0, 4))
-    tk.Label(
-        outer,
-        text="Gemini 请求执行受保护的操作，请核对后决定：",
-        font=font_small,
-        bg=bg,
-        fg=muted,
-        anchor="w",
-    ).pack(fill="x", pady=(0, 12))
+        justify="left",
+        wraplength=440,
+    ).pack(fill="x", pady=(0, 8))
 
     panel = tk.Frame(
         outer,
         bg=card,
         highlightbackground=border,
         highlightthickness=1,
-        padx=14,
-        pady=12,
+        padx=12,
+        pady=10,
     )
     panel.pack(fill="both", expand=True)
 
-    badge = tk.Label(
+    tk.Label(
         panel,
-        text=f"拦截原因：{reason}",
+        text=f"原因：{reason}",
         font=font_small,
         bg=warn_bg,
         fg=warn_fg,
         padx=8,
-        pady=5,
+        pady=4,
         anchor="w",
         justify="left",
-        wraplength=470,
-    )
-    badge.pack(fill="x", pady=(0, 10))
+        wraplength=420,
+    ).pack(fill="x", pady=(0, 8))
 
-    tk.Label(
-        panel, text="工作区", font=font_small, bg=card, fg=muted, anchor="w"
-    ).pack(fill="x")
     tk.Label(
         panel,
-        text=workspace,
-        font=font_ui,
+        text=f"工作区：{workspace}",
+        font=font_small,
         bg=card,
-        fg=fg,
+        fg=muted,
         anchor="w",
-        justify="left",
-        wraplength=480,
-    ).pack(fill="x", pady=(1, 10))
+    ).pack(fill="x", pady=(0, 6))
 
-    tk.Label(
-        panel, text="操作 / 命令", font=font_small, bg=card, fg=muted, anchor="w"
-    ).pack(fill="x", pady=(0, 4))
     cmd_box = tk.Text(
         panel,
-        height=5,
-        width=62,
+        height=3,
+        width=54,
         font=font_code,
         bg=code_bg,
         fg=fg,
@@ -416,12 +438,46 @@ def _show_tk_approval_dialog(
         highlightbackground=border,
         highlightthickness=1,
     )
-    cmd_box.insert("1.0", operation)
+    cmd_box.insert("1.0", short_op)
     cmd_box.configure(state="disabled")
     cmd_box.pack(fill="x")
 
+    if is_long:
+        expanded = [False]
+
+        def _toggle() -> None:
+            expanded[0] = not expanded[0]
+            cmd_box.configure(state="normal")
+            cmd_box.delete("1.0", "end")
+            if expanded[0]:
+                cmd_box.configure(height=8)
+                cmd_box.insert("1.0", operation[:1500])
+                toggle_btn.configure(text="收起")
+            else:
+                cmd_box.configure(height=3)
+                cmd_box.insert("1.0", short_op)
+                toggle_btn.configure(text=f"展开完整命令 ({len(operation)} 字)")
+            cmd_box.configure(state="disabled")
+            root.update_idletasks()
+
+        toggle_btn = tk.Button(
+            panel,
+            text=f"展开完整命令 ({len(operation)} 字)",
+            font=font_small,
+            bg=card,
+            fg=accent,
+            activebackground=card,
+            activeforeground=accent_hover,
+            relief="flat",
+            bd=0,
+            pady=2,
+            cursor="hand2",
+            command=_toggle,
+        )
+        toggle_btn.pack(anchor="e", pady=(4, 0))
+
     btn_row = tk.Frame(outer, bg=bg)
-    btn_row.pack(fill="x", pady=(14, 0))
+    btn_row.pack(fill="x", pady=(12, 0))
 
     def _choose(val: bool) -> None:
         decision[0] = val
@@ -437,8 +493,8 @@ def _show_tk_approval_dialog(
         activeforeground=fg,
         relief="flat",
         bd=0,
-        padx=16,
-        pady=7,
+        padx=14,
+        pady=6,
         cursor="hand2",
         command=lambda: _choose(False),
     )
@@ -454,8 +510,8 @@ def _show_tk_approval_dialog(
         activeforeground="#ffffff",
         relief="flat",
         bd=0,
-        padx=18,
-        pady=7,
+        padx=16,
+        pady=6,
         cursor="hand2",
         command=lambda: _choose(True),
     )
@@ -498,6 +554,7 @@ async def request_desktop_approval(
     *,
     operation: str,
     reason: str,
+    summary: str | None = None,
     workspace: str | None = None,
     audit: AuditLog | None = None,
     sid: str = "system",
@@ -509,33 +566,33 @@ async def request_desktop_approval(
     """
     if not desktop_prompt_available():
         return None
-    snippet = operation.strip().replace("\r", " ").replace("\n", " ")
-    if len(snippet) > 600:
-        snippet = snippet[:597] + "..."
-    ws_label = workspace or "(未指定)"
+    clean_op = " ".join(operation.strip().split())
+    clean_summary = " ".join(summary.strip().split())[:100] if summary else None
+    short_reason = _format_reason_short(reason)
+    ws_label = _format_workspace_short(workspace)
     approved: bool | None = None
     try:
         approved = await asyncio.to_thread(
             _show_tk_approval_dialog,
             title="GeminiWinBridge · 操作确认",
+            summary=clean_summary,
             workspace=ws_label,
-            operation=snippet,
-            reason=reason,
+            operation=clean_op,
+            reason=short_reason,
         )
     except Exception as ex:
         logging.getLogger(__name__).debug("tk approval dialog failed, falling back: %s", ex)
+        snippet = clean_op[:220] + ("..." if len(clean_op) > 220 else "")
         body = (
-            "Gemini 请求在你的电脑上执行需要确认的操作：\n\n"
+            f"原因：{short_reason}\n"
             f"工作区：{ws_label}\n"
-            f"操作 / 命令：{snippet}\n"
-            f"拦截原因：{reason}\n\n"
-            "点击「是(Y)」将立即批准并执行本次操作；\n"
-            "点击「否(N)」将拒绝本次操作。"
+            f"操作：{snippet}\n\n"
+            "点击「是」批准并执行，「否」拒绝。"
         )
         try:
             res = await asyncio.to_thread(
                 _show_desktop_messagebox,
-                "GeminiWinBridge - 需要你确认",
+                "GeminiWinBridge · 操作确认",
                 body,
             )
         except OSError as ex2:
@@ -550,7 +607,7 @@ async def request_desktop_approval(
         audit.add(
             sid,
             "approval_desktop",
-            {"operation": snippet[:300], "reason": reason, "workspace": workspace},
+            {"operation": clean_op[:300], "reason": reason, "workspace": workspace},
             approved,
             "desktop-approved" if approved else "desktop-denied",
         )

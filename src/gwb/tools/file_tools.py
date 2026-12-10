@@ -137,6 +137,7 @@ async def _authorize_file_write(
     desktop_decision = await request_desktop_approval(
         operation=f"{op} {real}",
         reason=reason,
+        summary=f"{op}: {os.path.basename(real)}",
         workspace=ws,
         audit=ctx.audit,
         sid=sid,
