@@ -289,6 +289,194 @@ def desktop_prompt_available() -> bool:
     return True
 
 
+def _is_windows_dark_mode() -> bool:
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        ) as key:
+            val, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+            return val == 0
+    except OSError:
+        return False
+
+
+def _show_tk_approval_dialog(
+    *, title: str, workspace: str, operation: str, reason: str
+) -> bool | None:
+    import ctypes
+    import tkinter as tk
+
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+
+    dark = _is_windows_dark_mode()
+    bg = "#181a1f" if dark else "#f6f8fa"
+    card = "#22252c" if dark else "#ffffff"
+    code_bg = "#121418" if dark else "#f0f3f6"
+    fg = "#e6edf3" if dark else "#1f2328"
+    muted = "#9aa4b2" if dark else "#57606a"
+    border = "#30363d" if dark else "#d0d7de"
+    warn_bg = "#3b2316" if dark else "#fff8c5"
+    warn_fg = "#f0b429" if dark else "#9a6700"
+    accent = "#2f81f7" if dark else "#0969da"
+    accent_hover = "#388bfd" if dark else "#0550ae"
+    btn_bg = "#2d3139" if dark else "#eaeef2"
+    btn_hover = "#3a3f4b" if dark else "#dce2e8"
+
+    decision: list[bool | None] = [False]
+    root = tk.Tk()
+    root.title(title)
+    root.configure(bg=bg)
+    root.resizable(False, False)
+    root.attributes("-topmost", True)
+
+    font_ui = ("Microsoft YaHei UI", 10)
+    font_title = ("Microsoft YaHei UI", 12, "bold")
+    font_small = ("Microsoft YaHei UI", 9)
+    font_code = ("Cascadia Code", 9)
+
+    outer = tk.Frame(root, bg=bg, padx=18, pady=16)
+    outer.pack(fill="both", expand=True)
+
+    tk.Label(
+        outer,
+        text="需要你确认本机操作",
+        font=font_title,
+        bg=bg,
+        fg=fg,
+        anchor="w",
+    ).pack(fill="x", pady=(0, 4))
+    tk.Label(
+        outer,
+        text="Gemini 请求执行受保护的操作，请核对后决定：",
+        font=font_small,
+        bg=bg,
+        fg=muted,
+        anchor="w",
+    ).pack(fill="x", pady=(0, 12))
+
+    panel = tk.Frame(
+        outer,
+        bg=card,
+        highlightbackground=border,
+        highlightthickness=1,
+        padx=14,
+        pady=12,
+    )
+    panel.pack(fill="both", expand=True)
+
+    badge = tk.Label(
+        panel,
+        text=f"拦截原因：{reason}",
+        font=font_small,
+        bg=warn_bg,
+        fg=warn_fg,
+        padx=8,
+        pady=5,
+        anchor="w",
+        justify="left",
+        wraplength=470,
+    )
+    badge.pack(fill="x", pady=(0, 10))
+
+    tk.Label(
+        panel, text="工作区", font=font_small, bg=card, fg=muted, anchor="w"
+    ).pack(fill="x")
+    tk.Label(
+        panel,
+        text=workspace,
+        font=font_ui,
+        bg=card,
+        fg=fg,
+        anchor="w",
+        justify="left",
+        wraplength=480,
+    ).pack(fill="x", pady=(1, 10))
+
+    tk.Label(
+        panel, text="操作 / 命令", font=font_small, bg=card, fg=muted, anchor="w"
+    ).pack(fill="x", pady=(0, 4))
+    cmd_box = tk.Text(
+        panel,
+        height=5,
+        width=62,
+        font=font_code,
+        bg=code_bg,
+        fg=fg,
+        relief="flat",
+        bd=0,
+        padx=8,
+        pady=6,
+        wrap="word",
+        highlightbackground=border,
+        highlightthickness=1,
+    )
+    cmd_box.insert("1.0", operation)
+    cmd_box.configure(state="disabled")
+    cmd_box.pack(fill="x")
+
+    btn_row = tk.Frame(outer, bg=bg)
+    btn_row.pack(fill="x", pady=(14, 0))
+
+    def _choose(val: bool) -> None:
+        decision[0] = val
+        root.destroy()
+
+    deny_btn = tk.Button(
+        btn_row,
+        text="拒绝 (Esc)",
+        font=font_ui,
+        bg=btn_bg,
+        fg=fg,
+        activebackground=btn_hover,
+        activeforeground=fg,
+        relief="flat",
+        bd=0,
+        padx=16,
+        pady=7,
+        cursor="hand2",
+        command=lambda: _choose(False),
+    )
+    deny_btn.pack(side="right", padx=(8, 0))
+
+    allow_btn = tk.Button(
+        btn_row,
+        text="批准并执行",
+        font=("Microsoft YaHei UI", 10, "bold"),
+        bg=accent,
+        fg="#ffffff",
+        activebackground=accent_hover,
+        activeforeground="#ffffff",
+        relief="flat",
+        bd=0,
+        padx=18,
+        pady=7,
+        cursor="hand2",
+        command=lambda: _choose(True),
+    )
+    allow_btn.pack(side="right")
+
+    root.protocol("WM_DELETE_WINDOW", lambda: _choose(False))
+    root.bind("<Escape>", lambda _e: _choose(False))
+
+    root.update_idletasks()
+    w = root.winfo_width()
+    h = root.winfo_height()
+    sw = root.winfo_screenwidth()
+    sh = root.winfo_screenheight()
+    root.geometry(f"{w}x{h}+{(sw - w) // 2}+{(sh - h) // 2}")
+    root.lift()
+    root.focus_force()
+    deny_btn.focus_set()
+    root.mainloop()
+    return decision[0]
+
+
 def _show_desktop_messagebox(title: str, body: str) -> int:
     import ctypes
 
@@ -325,26 +513,39 @@ async def request_desktop_approval(
     if len(snippet) > 600:
         snippet = snippet[:597] + "..."
     ws_label = workspace or "(未指定)"
-    body = (
-        "Gemini 请求在你的电脑上执行需要确认的操作：\n\n"
-        f"工作区：{ws_label}\n"
-        f"操作 / 命令：{snippet}\n"
-        f"拦截原因：{reason}\n\n"
-        "点击「是(Y)」将立即批准并执行本次操作；\n"
-        "点击「否(N)」将拒绝本次操作。"
-    )
+    approved: bool | None = None
     try:
-        res = await asyncio.to_thread(
-            _show_desktop_messagebox,
-            "GeminiWinBridge - 需要你确认",
-            body,
+        approved = await asyncio.to_thread(
+            _show_tk_approval_dialog,
+            title="GeminiWinBridge · 操作确认",
+            workspace=ws_label,
+            operation=snippet,
+            reason=reason,
         )
-    except OSError as ex:
-        logging.getLogger(__name__).warning("desktop approval dialog failed: %s", ex)
+    except Exception as ex:
+        logging.getLogger(__name__).debug("tk approval dialog failed, falling back: %s", ex)
+        body = (
+            "Gemini 请求在你的电脑上执行需要确认的操作：\n\n"
+            f"工作区：{ws_label}\n"
+            f"操作 / 命令：{snippet}\n"
+            f"拦截原因：{reason}\n\n"
+            "点击「是(Y)」将立即批准并执行本次操作；\n"
+            "点击「否(N)」将拒绝本次操作。"
+        )
+        try:
+            res = await asyncio.to_thread(
+                _show_desktop_messagebox,
+                "GeminiWinBridge - 需要你确认",
+                body,
+            )
+        except OSError as ex2:
+            logging.getLogger(__name__).warning("desktop approval dialog failed: %s", ex2)
+            return None
+        if res == 0:
+            return None
+        approved = res == 6  # IDYES
+    if approved is None:
         return None
-    if res == 0:
-        return None
-    approved = res == 6  # IDYES
     if audit is not None:
         audit.add(
             sid,

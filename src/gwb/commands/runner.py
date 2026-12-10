@@ -16,7 +16,7 @@ import sys
 import time
 
 from gwb.commands import job as jobs
-from gwb.commands.terminate import dispose
+from gwb.commands.terminate import dispose, has_console
 from gwb.commands.tasks import Task, TaskRegistry, new_id
 from gwb.constants import CMD_OUTPUT_MAX_BYTES
 
@@ -93,6 +93,8 @@ def creationflags(daemon: bool) -> int:
     flags = subprocess.CREATE_NEW_PROCESS_GROUP
     if daemon:
         flags |= subprocess.DETACHED_PROCESS
+    elif not has_console():
+        flags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
     return flags
 
 
