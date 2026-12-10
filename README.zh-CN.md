@@ -11,6 +11,8 @@ Windows 原生 MCP 服务：让网页版 Gemini 读写本地文件、在工作�
 远程连接支持三种方式（Tailscale、Cloudflare 快速隧道、自有公网地址）；所有危险命令
 必须经 owner 批准后才会执行。
 
+> **致谢与衍生说明**：本项目基于并借鉴了 [shiyuanzheng/gemini-win-bridge](https://github.com/shiyuanzheng/gemini-win-bridge)（作者 `syen`，遵循 [MIT License](LICENSE) 开源协议）进行二次改造。在此基础上补充了 Windows 原生桌面弹窗审批、凭据路径强化拦截、2 小时会话保活与新版 `/web` 控制台样式；面向 AI 的快速架构说明见 [docs/AI_QUICKSTART.md](docs/AI_QUICKSTART.md)。
+
 ## 功能特性
 
 - **14 个 MCP 工具**：`read_file`、`write_file`、`edit_file`、`list_dir`、

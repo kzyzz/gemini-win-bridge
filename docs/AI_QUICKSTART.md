@@ -1,5 +1,7 @@
 # GeminiWinBridge (`gwb`) — AI-Readable Quickstart & Architecture Reference
 
+> **Upstream & License Attribution**: This repository is a derivative work based on [shiyuanzheng/gemini-win-bridge](https://github.com/shiyuanzheng/gemini-win-bridge) by `syen`, redistributed under the [MIT License](../LICENSE). Key enhancements in this fork include inline Windows desktop confirmation dialogs (`MessageBoxW`), 2-hour HTTP session idle timeout (`SESSION_IDLE_S`), OAuth scope compatibility, credential-file path hardening, system overview diagnostics, and a modernized `/web` console UI.
+>
 > **Purpose**: Windows-native MCP (Model Context Protocol) server bridging **Gemini Web** (`gemini.google.com`) or local MCP clients to a Windows host's approved workspaces, shells, and Python Code Mode.
 
 ---

@@ -13,6 +13,8 @@ works over three connection options (Tailscale, a Cloudflare quick tunnel,
 or your own public base URL), and every dangerous command must be approved
 by the owner before it runs.
 
+> **Upstream & Attribution**: Built upon and adapted from [shiyuanzheng/gemini-win-bridge](https://github.com/shiyuanzheng/gemini-win-bridge) (`syen`, [MIT License](LICENSE)). See [docs/AI_QUICKSTART.md](docs/AI_QUICKSTART.md) for an AI-friendly architecture & quickstart guide covering our enhancements (inline Windows desktop approvals, hardened credential exclusions, 2-hour session timeout, and refreshed `/web` UI).
+
 ## Features
 
 - **14 MCP tools** — `read_file`, `write_file`, `edit_file`, `list_dir`,
