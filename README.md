@@ -182,7 +182,7 @@ owner password hash), `clients.json` (registered OAuth clients) and
 | `list_dir` | list one directory (max 500 entries) |
 | `read_files` | batch-read up to 20 files in one call (90 KB cap; small images inlined) |
 | `code_outline` | return class/function/method signatures and line numbers (Python AST + approximate JS/TS) |
-| `project_summary` | compact directory tree, git status, and optional root symbol outline in one call |
+| `project_summary` | compact directory tree and optional root symbol outline in one call |
 | `grep_search` | text or regex search (max 100 hits) |
 | `find_by_name` | glob file-name search (max 100 hits) |
 | `run_command` | run a shell command with a wait window, background tasks and input |

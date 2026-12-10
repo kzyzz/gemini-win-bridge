@@ -61,6 +61,26 @@ def sensitive_paths(config_dir: Path | None) -> list[str]:
         base = os.environ.get(var)
         if base:
             out.append(resolve_real(os.path.join(base, "Microsoft", "Credentials")))
+    # Full-drive workspaces must still exclude the bridge's executable code,
+    # browser profiles, and Windows identity data.
+    for var, paths in (
+        ("LOCALAPPDATA", (
+            "GeminiWinBridge/source", "GeminiWinBridge/venv",
+            "Google/Chrome/User Data", "Google/Gemini",
+            "Microsoft/Edge/User Data", "Microsoft/Edge SxS/User Data",
+            "BraveSoftware/Brave-Browser/User Data", "Mozilla",
+            "Microsoft/Vault", "Microsoft/TokenBroker",
+            "Microsoft/IdentityCache", "Microsoft/OneAuth",
+        )),
+        ("APPDATA", (
+            "Mozilla", "Opera Software", "Microsoft/Protect",
+            "Microsoft/Vault", "Microsoft/SystemCertificates",
+        )),
+        ("WINDIR", ("",)),
+    ):
+        base = os.environ.get(var)
+        if base:
+            out.extend(resolve_real(os.path.join(base, part)) for part in paths)
     if config_dir is not None:
         out.append(resolve_real(str(config_dir)))
     return out
@@ -75,6 +95,22 @@ def _is_write_blocked(real: str) -> bool:
     return False
 
 
+def _is_credential_path(path: str) -> bool:
+    """Recognize common credential files anywhere in a workspace."""
+    for part in path.replace("\\", "/").casefold().split("/"):
+        name = part.split(":", 1)[0].rstrip(". ")
+        if name == ".env" or (
+            name.startswith(".env.")
+            and name not in {".env.example", ".env.sample", ".env.template"}
+        ):
+            return True
+        if name in {".git-credentials", ".netrc", ".npmrc", ".pypirc"}:
+            return True
+        if name.endswith((".p12", ".pfx", ".kdbx")):
+            return True
+    return False
+
+
 def validate_workspace_root(raw: str, cfg_dir: Path | None) -> str:
     """Normalize *raw* via ``resolve_real`` and reject missing or sensitive dirs."""
     if not raw or not is_absolute(raw):
@@ -82,11 +118,10 @@ def validate_workspace_root(raw: str, cfg_dir: Path | None) -> str:
     real = resolve_real(raw)
     if not os.path.isdir(real):
         raise ValueError(f"directory does not exist: {real}")
-    for sens in sensitive_paths(cfg_dir):
-        if is_within(real, sens):
-            raise ValueError(
-                f"cannot add sensitive/credential directory as workspace root: {real}"
-            )
+    if _is_credential_path(raw) or _is_credential_path(real) or any(
+        is_within(real, sens) for sens in sensitive_paths(cfg_dir)
+    ):
+        raise ValueError(f"cannot add sensitive/credential directory as workspace root: {real}")
     return real
 
 
@@ -117,7 +152,7 @@ class PathGuard:
 
     def is_hidden(self, real: str) -> bool:
         """True if resolved path *real* lies inside a sensitive location."""
-        return any(is_within(real, s) for s in self._sensitive)
+        return _is_credential_path(real) or any(is_within(real, s) for s in self._sensitive)
 
     def workspace_for(self, raw: str) -> str | None:
         """Return the deepest configured root containing *raw*, or None."""
@@ -136,9 +171,8 @@ class PathGuard:
             raise PathError(t("tool.path_relative", self.lang))
         real = resolve_real(raw)
         raw_n = os.path.normcase(os.path.normpath(raw))
-        for s in self._sensitive:
-            if is_within(raw_n, s) or is_within(real, s):
-                raise PathError(t("tool.path_sensitive", self.lang))
+        if self.is_hidden(raw_n) or self.is_hidden(real):
+            raise PathError(t("tool.path_sensitive", self.lang))
         for r in self.roots:
             if is_within(real, r):
                 return real

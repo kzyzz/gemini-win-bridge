@@ -406,7 +406,7 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "project_summary",
         "description": (
-            "Return a compact directory tree (up to MaxDepth), git status, and "
+            "Return a compact directory tree (up to MaxDepth) and "
             "workspace memory summary (when IncludeMemory=true) in a single call. "
             "If the user says 'continue' and progress is unclear, call memory_read "
             "first and then project_summary before editing files."

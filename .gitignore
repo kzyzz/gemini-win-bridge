@@ -10,3 +10,13 @@ build/
 *.egg-info/
 .coverage
 htmlcov/
+*.log
+*.pid
+*.dat
+config/
+sandbox/
+auth.json
+clients.json
+.env
+.env.*
+!.env.example

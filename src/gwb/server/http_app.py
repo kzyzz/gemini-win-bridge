@@ -53,7 +53,7 @@ from starlette.routing import Route
 from gwb.auth.provider import READONLY_SCOPE, SCOPE
 from gwb.auth.verifier import BridgeTokenVerifier
 from gwb.config import Config, ConfigError
-from gwb.constants import MAX_PORT_ATTEMPTS
+from gwb.constants import MAX_PORT_ATTEMPTS, SESSION_IDLE_S
 from gwb.context import AppContext
 from gwb.i18n import t
 from gwb.server.app import build_server, version
@@ -206,7 +206,7 @@ def build_http_app(
         json_response=False,
         stateless=False,
         security_settings=security,
-        session_idle_timeout=1800,
+        session_idle_timeout=SESSION_IDLE_S,
     )
     ro_asgi = StreamableHTTPASGIApp(ro_session_manager)
 
@@ -224,8 +224,8 @@ def build_http_app(
             validate_token_resource=False,
             client_registration_options=ClientRegistrationOptions(
                 enabled=True,
-                valid_scopes=[SCOPE, READONLY_SCOPE],
-                default_scopes=[SCOPE],
+                valid_scopes=[READONLY_SCOPE, SCOPE],
+                default_scopes=[READONLY_SCOPE, SCOPE],
             ),
             # Without this the /revoke endpoint never mounts, and the
             # brief's revocation scenario would 404.
@@ -263,7 +263,7 @@ def build_http_app(
         token_verifier=token_verifier,
         auth_server_provider=provider,
         custom_starlette_routes=routes,
-        session_idle_timeout=1800,
+        session_idle_timeout=SESSION_IDLE_S,
     )
     main_lifespan = app.router.lifespan_context
 

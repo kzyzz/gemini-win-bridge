@@ -151,7 +151,7 @@ def _visible_dirs(guard, dirpath: str, dirnames: list[str]) -> list[str]:
 
 def _is_hidden(guard, path: str) -> bool:
     """True when *path* lies inside a sensitive location."""
-    return guard.is_hidden(resolve_real(path))
+    return guard.is_hidden(path) or guard.is_hidden(resolve_real(path))
 
 
 def _rel(dirpath: str, root: str) -> str:

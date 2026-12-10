@@ -11,6 +11,7 @@ delivery outcome in the audit log plus ``last_toast_error()`` for
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import subprocess
@@ -102,14 +103,24 @@ def ensure_app_id() -> str:
         return _POWERSHELL_APP_ID
 
 
-def _build_ps_toast(title: str, body: str, web_url: str, app_id: str) -> str:
+def _build_ps_toast(
+    title: str, body: str, web_url: str, app_id: str, *, review: bool = False
+) -> str:
+    from xml.sax.saxutils import quoteattr
+
+    target = quoteattr(web_url)
+    action = (
+        f'<actions><action content="查看审核" activationType="protocol" arguments={target}/></actions>'
+        if review
+        else ""
+    )
     xml = (
-        f'<toast activationType="protocol" launch="{escape(web_url)}">'
+        f'<toast activationType="protocol" launch={target}>'
         '<visual><binding template="ToastGeneric">'
         f"<text>{escape(title)}</text>"
         f"<text>{escape(body)}</text>"
         "</binding></visual>"
-        "</toast>"
+        f"{action}</toast>"
     )
     ps_xml = xml.replace("'", "''")
     ps_app = app_id.replace("'", "''")
@@ -135,7 +146,9 @@ def build_toast_script(
     if len(snippet) > 120:
         snippet = snippet[:117] + "..."
     aid = app_id or active_app_id()
-    return _build_ps_toast(f"gwb: Approval required ({approval_id})", snippet, web_url, aid)
+    return _build_ps_toast(
+        f"gwb: Approval required ({approval_id})", snippet, web_url, aid, review=True
+    )
 
 
 def _send_script(
@@ -265,6 +278,82 @@ def notify_approval(
             daemon=True,
         ).start()
     return script
+
+
+def desktop_prompt_available() -> bool:
+    """True when an interactive Windows desktop dialog can be shown."""
+    if sys.platform != "win32":
+        return False
+    if os.environ.get("GWB_NO_DESKTOP_PROMPT") == "1" or "PYTEST_CURRENT_TEST" in os.environ:
+        return False
+    return True
+
+
+def _show_desktop_messagebox(title: str, body: str) -> int:
+    import ctypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.MessageBoxW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_uint,
+    ]
+    user32.MessageBoxW.restype = ctypes.c_int
+    # MB_YESNO (0x4) | MB_ICONWARNING (0x30) | MB_DEFBUTTON2 (0x100)
+    # | MB_SETFOREGROUND (0x10000) | MB_TOPMOST (0x40000)
+    flags = 0x00000004 | 0x00000030 | 0x00000100 | 0x00010000 | 0x00040000
+    return int(user32.MessageBoxW(None, body, title, flags))
+
+
+async def request_desktop_approval(
+    *,
+    operation: str,
+    reason: str,
+    workspace: str | None = None,
+    audit: AuditLog | None = None,
+    sid: str = "system",
+) -> bool | None:
+    """Show a native Windows Yes/No dialog and return the owner's decision.
+
+    Returns ``True`` if approved, ``False`` if denied, or ``None`` if desktop
+    prompting is unavailable (caller should fall back to ``/web`` approval).
+    """
+    if not desktop_prompt_available():
+        return None
+    snippet = operation.strip().replace("\r", " ").replace("\n", " ")
+    if len(snippet) > 600:
+        snippet = snippet[:597] + "..."
+    ws_label = workspace or "(未指定)"
+    body = (
+        "Gemini 请求在你的电脑上执行需要确认的操作：\n\n"
+        f"工作区：{ws_label}\n"
+        f"操作 / 命令：{snippet}\n"
+        f"拦截原因：{reason}\n\n"
+        "点击「是(Y)」将立即批准并执行本次操作；\n"
+        "点击「否(N)」将拒绝本次操作。"
+    )
+    try:
+        res = await asyncio.to_thread(
+            _show_desktop_messagebox,
+            "GeminiWinBridge - 需要你确认",
+            body,
+        )
+    except OSError as ex:
+        logging.getLogger(__name__).warning("desktop approval dialog failed: %s", ex)
+        return None
+    if res == 0:
+        return None
+    approved = res == 6  # IDYES
+    if audit is not None:
+        audit.add(
+            sid,
+            "approval_desktop",
+            {"operation": snippet[:300], "reason": reason, "workspace": workspace},
+            approved,
+            "desktop-approved" if approved else "desktop-denied",
+        )
+    return approved
 
 
 def notify_message(

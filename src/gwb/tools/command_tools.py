@@ -33,7 +33,7 @@ from gwb.security.guard import ParseContext, check_command
 from gwb.security.lexer_posix import LexError
 from gwb.security.wrappers import TooDeep, head_name
 from gwb.tools.dispatcher import Handler, ToolError, opt_bool, opt_int, req, text
-from gwb.web.notify import notify_approval, notify_message
+from gwb.web.notify import notify_approval, notify_message, request_desktop_approval
 
 TURBO_TTL_S = 30 * 60
 
@@ -147,7 +147,7 @@ def _check_turbo_expiry(ctx: AppContext, now: float | None = None) -> str:
     return "turbo"
 
 
-def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | None:
+async def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | None:
     """The rejection text for *command*, or ``None`` when it may run.
 
     Permission modes:
@@ -198,6 +198,17 @@ def _authorize(ctx: AppContext, command: str, confirm: bool, sid: str) -> str | 
         return None
     reason = verdict.reason if not verdict.allowed else "review mode requires approval"
     category = verdict.category if not verdict.allowed else "review"
+    desktop_decision = await request_desktop_approval(
+        operation=command,
+        reason=f"{category}: {reason}",
+        workspace=ws,
+        audit=ctx.audit,
+        sid=sid,
+    )
+    if desktop_decision is True:
+        return None
+    if desktop_decision is False:
+        return "Owner denied this command in the desktop confirmation dialog."
     approval = ctx.approvals.create(
         sid,
         command,
@@ -318,7 +329,7 @@ async def _run_command(ctx: AppContext, args: dict) -> list[dict]:
     is_daemon = opt_bool(args, "IsDaemon", False)
     confirm = opt_bool(args, "Confirm", False)
     sid = ctx.session().id
-    denied = _authorize(ctx, command, confirm, sid)
+    denied = await _authorize(ctx, command, confirm, sid)
     if denied is not None:
         # An error return, not a normal result: the dispatcher turns
         # this into isError=true so the model reacts to the rejection.

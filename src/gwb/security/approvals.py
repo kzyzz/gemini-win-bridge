@@ -39,6 +39,14 @@ class Approvals:
     ) -> Approval:
         now = time.time() if now is None else now
         self._purge(now)
+        for pending in self._items.values():
+            if (
+                not pending.approved
+                and pending.session_id == session_id
+                and pending.command == command
+                and pending.workspace == workspace
+            ):
+                return pending
         while len(self._items) >= self.max_pending:
             del self._items[next(iter(self._items))]
         approval = Approval(

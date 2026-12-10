@@ -12,7 +12,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 from datetime import datetime
 
 from gwb.config import config_dir
@@ -23,7 +22,7 @@ from gwb.files.paths import is_within
 from gwb.i18n import t
 from gwb.runtime.session import current_session_id
 from gwb.tools.dispatcher import Handler, ToolError, opt_bool, opt_int, req, text
-from gwb.web.notify import notify_approval
+from gwb.web.notify import notify_approval, request_desktop_approval
 
 _READ_FILES_MAX = 20
 _READ_FILES_MAX_BYTES = 90 * 1024
@@ -101,7 +100,7 @@ async def _read_file(ctx: AppContext, args: dict) -> list[dict]:
     return read.read_file(real, start, end, offset)
 
 
-def _authorize_file_write(
+async def _authorize_file_write(
     ctx: AppContext,
     op: str,
     real: str,
@@ -135,6 +134,17 @@ def _authorize_file_write(
             )
         return
     reason = f"review mode requires approval for {op} on {real}"
+    desktop_decision = await request_desktop_approval(
+        operation=f"{op} {real}",
+        reason=reason,
+        workspace=ws,
+        audit=ctx.audit,
+        sid=sid,
+    )
+    if desktop_decision is True:
+        return
+    if desktop_decision is False:
+        raise ToolError("Owner denied this file operation in the desktop confirmation dialog.")
     approval = ctx.approvals.create(
         sid,
         approval_key,
@@ -172,7 +182,7 @@ async def _write_file(ctx: AppContext, args: dict) -> list[dict]:
     digest = hashlib.sha256(
         f"{overwrite}:{append}:{content}".encode("utf-8")
     ).hexdigest()[:12]
-    _authorize_file_write(ctx, op, real, digest, confirm, sid)
+    await _authorize_file_write(ctx, op, real, digest, confirm, sid)
     out = write.write_file(
         real,
         content,
@@ -201,7 +211,7 @@ async def _edit_file(ctx: AppContext, args: dict) -> list[dict]:
     digest = hashlib.sha256(
         f"{replace_all}:{target}\0{replacement}".encode("utf-8")
     ).hexdigest()[:12]
-    _authorize_file_write(ctx, "edit_file", real, digest, confirm, sid)
+    await _authorize_file_write(ctx, "edit_file", real, digest, confirm, sid)
     out = edit.edit_file(
         real,
         target,
@@ -310,7 +320,7 @@ async def _apply_patch(ctx: AppContext, args: dict) -> list[dict]:
     digest = hashlib.sha256(digest_src.encode("utf-8")).hexdigest()[:12]
     unique_paths = sorted({h.path for h in hunks})
     scope_label = unique_paths[0] if len(unique_paths) == 1 else f"{len(unique_paths)} files ({unique_paths[0]}, ...)"
-    _authorize_file_write(ctx, "apply_patch", scope_label, digest, confirm, sid)
+    await _authorize_file_write(ctx, "apply_patch", scope_label, digest, confirm, sid)
     modified = patch.apply_patches(
         hunks,
         before_write=lambda p: record_snapshot(p, sid, "apply_patch"),
@@ -365,27 +375,12 @@ async def _project_summary(ctx: AppContext, args: dict) -> list[dict]:
 
     _walk(real, "", 1)
 
-    git_status = None
-    if os.path.isdir(os.path.join(real, ".git")):
-        try:
-            proc = subprocess.run(
-                ["git", "-C", real, "status", "-sb"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-                check=False,
-            )
-            if proc.returncode == 0:
-                git_status = (proc.stdout or "").strip()
-        except (OSError, subprocess.SubprocessError):
-            git_status = None
-
     summary: dict = {
         "root": real,
         "max_depth": max_depth,
         "truncated": truncated,
         "entries": entries,
-        "git_status": git_status,
+        "git_status": None,
     }
     if include_outline:
         root_outlines: dict[str, list[str]] = {}

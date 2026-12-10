@@ -175,7 +175,9 @@ class BridgeProvider(OAuthAuthorizationServerProvider[AuthorizationCode, str, Ac
             self._clients = {
                 client.client_id: client
                 for client in (
-                    OAuthClientInformationFull.model_validate(record)
+                    OAuthClientInformationFull.model_validate(
+                        {**record, "scope": record.get("scope") or f"{READONLY_SCOPE} {SCOPE}"}
+                    )
                     for record in records
                 )
             }

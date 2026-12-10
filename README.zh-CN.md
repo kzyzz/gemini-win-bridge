@@ -165,7 +165,7 @@ OAuth 客户端）与 `server.pid`（运行中的实例）。
 | `list_dir` | 列出单个目录（最多 500 项） |
 | `read_files` | 单次批量读取最多 20 个文件（总上限 90 KB；小图片内联） |
 | `code_outline` | 返回文件或目录的类/函数/方法签名与行号（Python AST，JS/TS 为近似提取） |
-| `project_summary` | 单次返回精简目录树、Git 状态、可选根目录符号大纲与工作区记忆摘要 |
+| `project_summary` | 单次返回精简目录树、可选根目录符号大纲与工作区记忆摘要 |
 | `memory_read` | 读取当前工作区落盘进度记忆（无记忆时返回模板骨架） |
 | `memory_update` | 按固定分节原子更新工作区进度记忆（32 KB 上限，拒绝凭据） |
 | `grep_search` | 文本或正则搜索（最多 100 个命中） |
