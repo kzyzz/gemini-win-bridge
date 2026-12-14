@@ -59,10 +59,10 @@ CODE_TTL = 600
 #: Seconds a parked consent request may wait for its answer — the
 #: same lifetime as the code it would become.
 PENDING_TTL = CODE_TTL
-#: Seconds an access token is valid.
-ACCESS_TTL = 3600
-#: Seconds a refresh token is valid (30 days).
-REFRESH_TTL = 30 * 86400
+#: Seconds an access token is valid (10 years — effectively permanent for owner).
+ACCESS_TTL = 10 * 365 * 86400
+#: Seconds a refresh token is valid (10 years).
+REFRESH_TTL = 10 * 365 * 86400
 #: Grant types a registered client may ask for.
 _ALLOWED_GRANTS = frozenset({"authorization_code", "refresh_token"})
 
